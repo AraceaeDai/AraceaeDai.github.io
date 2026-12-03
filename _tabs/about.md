@@ -1,9 +1,11 @@
 ---
-layout: default
+layout: page
+icon: fas fa-info-circle
+order: 2
 title: 关于我
 permalink: /about/
 ---
-# 关于我
+
 
 你好，我是 AraceaeDai。这里用来写开发笔记和个人随笔。文章按时间收在[归档](/archive/)里。
 
