@@ -2,8 +2,6 @@
 layout: post
 title: 14 天，从零写一个 Coding Agent
 description: 从终端输入循环开始，用 Go 实现工具调用、会话恢复、Skills、MCP 和上下文压缩，最后让 Agent 修复一条失败的测试。每章附代码提交和验收规格。
-categories: [开发笔记, Coding Agent]
-tags: [go, agent, mcp]
 mermaid: true
 permalink: /posts/coding-agent-14-days/
 ---
@@ -49,9 +47,8 @@ flowchart TB
 - [第 13 天 · 想定制你的 Agent？试试插件](#day-13)
 - [第 14 天 · 回到开场，修好一条失败的测试](#day-14)
 
-<a id="day-01"></a>
-
 ## 第 1 天 · 写一个 REPL 循环
+{:#day-01}
 
 想象我们在终端输入「看看这个项目」，程序把这句话原样打印出来，又等着接收下一句。今天就从这里开始。等后面接通模型，我们把回显换成模型回复。至于输入怎么提交、输入结束后怎么办、什么时候退出，今天就可以决定。
 
@@ -90,9 +87,8 @@ flowchart LR
 
 > Go 实现见提交 [`c421b6e0e5f5`](https://github.com/AraceaeDai/e-agent/commit/c421b6e0e5f5aa3c1ef5e5ce814dfdbfe11f3308)，对应[当天规格与验收](https://github.com/AraceaeDai/e-agent/blob/main/docs/tutorial/go-14-days/day-01.md)。
 
-<a id="day-02"></a>
-
 ## 第 2 天 · 接通第一个模型
+{:#day-02}
 
 昨天输入「这个项目怎么跑测试」，程序会照着念一遍。今天它可以给出回答了。我们在终端和模型服务之间加一个模型适配器。你可以把它理解成负责收发消息的一层。终端交给它一条任务，它按服务需要的格式发出请求，再把回复整理成程序认识的样子。
 
@@ -133,9 +129,8 @@ sequenceDiagram
 
 > Go 实现见提交 [`5fdae66addd7`](https://github.com/AraceaeDai/e-agent/commit/5fdae66addd70c036d1dc3af6714b299f7d9e140)，对应[当天规格与验收](https://github.com/AraceaeDai/e-agent/blob/main/docs/tutorial/go-14-days/day-02.md)。
 
-<a id="day-03"></a>
-
 ## 第 3 天 · 从单轮问答到多轮对话
+{:#day-03}
 
 先问「用一句话解释什么是单元测试」，等回答出来，再问「打个比方」。这里省掉的几个字是「给单元测试打个比方」。人会自然把这两句放在一起理解。我们的程序也得把它们放在一起交给模型。
 
@@ -172,9 +167,8 @@ flowchart TB
 
 > Go 实现见提交 [`a77b82f43ab6`](https://github.com/AraceaeDai/e-agent/commit/a77b82f43ab699648e4fc1bc5e523e1350fea202)，对应[当天规格与验收](https://github.com/AraceaeDai/e-agent/blob/main/docs/tutorial/go-14-days/day-03.md)。
 
-<a id="day-04"></a>
-
 ## 第 4 天 · 定义工具的调用规则
+{:#day-04}
 
 如果问模型「看看 `calculator.py` 写了什么」，它大概知道我们想读文件。接下来我们需要一种程序能检查的表达方式。比如模型给出一个工具名 `read_file`，一个文件参数 `calculator.py`，再带一个调用编号。程序拿着这些信息去查工具，有了定义，才知道这个请求能不能执行。
 
@@ -211,9 +205,8 @@ flowchart TB
 
 > Go 实现见提交 [`87b15639c084`](https://github.com/AraceaeDai/e-agent/commit/87b15639c084fe37905df23d8ae52ef07ebda43d)，对应[当天规格与验收](https://github.com/AraceaeDai/e-agent/blob/main/docs/tutorial/go-14-days/day-04.md)。
 
-<a id="day-05"></a>
-
 ## 第 5 天 · 给 Agent 配上工具
+{:#day-05}
 
 为了修好一条测试，我们平时会做几件小事。先找文件、查文字，接着读几行代码，确认该改哪一处，最后跑测试。今天我们就把这些动作各自做成工具。这样 Agent 以后读了一行报错，能用搜索把它变成一个具体位置，再用读取工具查看附近代码。
 
@@ -248,9 +241,8 @@ flowchart LR
 
 > Go 实现见提交 [`e19541a95365`](https://github.com/AraceaeDai/e-agent/commit/e19541a953651d93217215c6699dbc769e114675)，对应[当天规格与验收](https://github.com/AraceaeDai/e-agent/blob/main/docs/tutorial/go-14-days/day-05.md)。
 
-<a id="day-06"></a>
-
 ## 第 6 天 · 从一次工具调用到 Agent Loop
+{:#day-06}
 
 现在我们有了模型，也有了一套代码工具。还差一件事。模型要求读文件，程序把内容读出来之后，接下来该谁继续？答案是再问一轮模型，把读到的内容当作本次调用的结果送回去。Agent Loop 就是让这件事重复发生，直到这一轮任务走到结束条件。
 
@@ -289,9 +281,8 @@ flowchart TB
 
 > Go 实现见提交 [`976434445ad9`](https://github.com/AraceaeDai/e-agent/commit/976434445ad98ee5007d5cff0986a1ff3100661c)，对应[当天规格与验收](https://github.com/AraceaeDai/e-agent/blob/main/docs/tutorial/go-14-days/day-06.md)。
 
-<a id="day-07"></a>
-
 ## 第 7 天 · 从临时对话到会话存档
+{:#day-07}
 
 假设 Agent 已经读到了失败的断言，你临时要关掉终端。明天再打开时，希望它知道上次已经查到哪儿。第 3 天里，历史还放在程序的内存中，进程一结束就丢了。今天给每段对话一个可保存和重新打开的记录，这就是 Session，也叫会话。
 
@@ -326,9 +317,8 @@ flowchart LR
 
 > Go 实现见提交 [`1caa07603f6d`](https://github.com/AraceaeDai/e-agent/commit/1caa07603f6d872c39fc2036bd688633065ace6b)，对应[当天规格与验收](https://github.com/AraceaeDai/e-agent/blob/main/docs/tutorial/go-14-days/day-07.md)。
 
-<a id="day-08"></a>
-
 ## 第 8 天 · 给 Agent 设定角色和行为准则
+{:#day-08}
 
 同一句「看一下这个项目」，可以有很多种做法。有人先列目录，有人先读 README，有人看到失败测试就想改。我们希望 Agent 知道自己是来做什么的，平时按什么顺序工作，以及怎样把证据讲给用户。程序每次送给模型的系统提示词，就可以放这些常驻要求。
 
@@ -365,9 +355,8 @@ flowchart TB
 
 > Go 实现见提交 [`1dcbe668c78a`](https://github.com/AraceaeDai/e-agent/commit/1dcbe668c78a79055b2b1fc30eeac9d81c3f00e4)，对应[当天规格与验收](https://github.com/AraceaeDai/e-agent/blob/main/docs/tutorial/go-14-days/day-08.md)。
 
-<a id="day-09"></a>
-
 ## 第 9 天 · 用 Skills 教 Agent 做具体任务
+{:#day-09}
 
 系统提示词说过「先查证据，再改代码」。但换成代码审查，做事步骤会有点不同。审查时需要先看任务要求和差异，再找行为可能出错的地方，最后说清怎么复现。可以给这种经常重复的任务写一份 Skill。把它想成做某件事时翻开的说明书。
 
@@ -402,9 +391,8 @@ Skill 里写的主要是流程。它可以教模型去核对测试、列出风�
 
 > Go 实现见提交 [`7924edc0b225`](https://github.com/AraceaeDai/e-agent/commit/7924edc0b22566ac74ef32be85727e1a401f093d)，对应[当天规格与验收](https://github.com/AraceaeDai/e-agent/blob/main/docs/tutorial/go-14-days/day-09.md)。
 
-<a id="day-10"></a>
-
 ## 第 10 天 · 用 MCP 接入外部工具
+{:#day-10}
 
 写个读文件工具，我们可以自己实现。现在设想团队已经有一个能解释测试编号的小服务。Agent 收到「查一下 `MATH-01` 是什么」，怎样找到这个服务能提供的工具？MCP 是 Model Context Protocol 的缩写，规定应用如何和这种服务交谈。本章只连一个本地服务，让请求和结果都能看得见。
 
@@ -446,9 +434,8 @@ sequenceDiagram
 
 > Go 实现见提交 [`50c4664b9aee`](https://github.com/AraceaeDai/e-agent/commit/50c4664b9aee1e50ab2eb0e81095eb8250dbd0c1)，对应[当天规格与验收](https://github.com/AraceaeDai/e-agent/blob/main/docs/tutorial/go-14-days/day-10.md)。
 
-<a id="day-11"></a>
-
 ## 第 11 天 · 对话太长了，试试 `/compact`
+{:#day-11}
 
 查一个 bug 时，我们可能读十几个文件，跑几次测试，看到几屏报错。历史都带给模型，久了总会碰到能放进去的内容上限。用户已经知道目标，真正重要的是改了哪些地方、哪里仍有问题，以及最近一次测试到底怎样。`/compact` 把更早的一段历史写成摘要，让手上这一轮还能继续。
 
@@ -483,9 +470,8 @@ flowchart TB
 
 > Go 实现见提交 [`23b3b63c6313`](https://github.com/AraceaeDai/e-agent/commit/23b3b63c631389c84d8ac6cf46ccdc80bc32921b)，对应[当天规格与验收](https://github.com/AraceaeDai/e-agent/blob/main/docs/tutorial/go-14-days/day-11.md)。
 
-<a id="day-12"></a>
-
 ## 第 12 天 · 对话又太长了，这次让 Agent 自己压缩
+{:#day-12}
 
 昨天由我们输入 `/compact`，今天程序要自己判断什么时候整理。可以把模型输入想成一张有容量的桌子。桌上除了历史消息，还有系统提示词、项目说明、工具定义和这次的新问题。模型还得有空间写回复。算容量时，要把这些也放进账里。
 
@@ -523,9 +509,8 @@ flowchart TB
 
 > Go 实现见提交 [`b31affe8efa5`](https://github.com/AraceaeDai/e-agent/commit/b31affe8efa573253d6f688605510f0093cd655f)，对应[当天规格与验收](https://github.com/AraceaeDai/e-agent/blob/main/docs/tutorial/go-14-days/day-12.md)。
 
-<a id="day-13"></a>
-
 ## 第 13 天 · 想定制你的 Agent？试试插件
+{:#day-13}
 
 你可能想在终端多一个 `/test-plan` 命令，把当前任务建议的验证步骤列出来。同事可能想多一个工具，用来查某类项目的固定信息。两个人用同一个 Agent，也可以各自加上需要的东西。插件就是一段由宿主加载的代码，通过约定的接口增加命令、工具或观察执行过程。
 
@@ -559,9 +544,8 @@ flowchart TB
 
 > Go 实现见提交 [`e9ad9a735b37`](https://github.com/AraceaeDai/e-agent/commit/e9ad9a735b37bd16c6e83a1ab53ca0a95d34c46f)，对应[当天规格与验收](https://github.com/AraceaeDai/e-agent/blob/main/docs/tutorial/go-14-days/day-13.md)。
 
-<a id="day-14"></a>
-
 ## 第 14 天 · 回到开场，修好一条失败的测试
+{:#day-14}
 
 现在回到开场那句话。「帮我修好这条失败的测试。」准备一个独立的 Python 练习项目，里面有个 `add` 函数，把 2 和 3 相加时却返回 −1。我们把测试的预期设成 5。先在本地确认它会失败，再把任务交给 Agent，观察它怎样从「失败」一路走到「确实修好」。
 
