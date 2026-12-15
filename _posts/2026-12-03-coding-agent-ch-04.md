@@ -3,6 +3,7 @@ layout: post
 title: "从零写一个 Coding Agent（4/8）· 持久化会话与崩溃恢复"
 description: "给 Coding Agent 加上本地会话存档与 /resume 恢复：拆解 Started 双次落盘机制、为什么结果未知时绝不能自动重试，以及恢复时的工作区与历史校验。"
 mermaid: true
+render_with_liquid: false
 permalink: /posts/coding-agent/ch-04/
 ---
 

@@ -3,6 +3,7 @@ layout: post
 title: "从零写一个 Coding Agent（6/8）· 上下文压缩：手动 /compact 与自动预算控制"
 description: "解决长对话撑爆模型上下文窗口的问题：用视图切点替代删除原历史、防止切碎工具调用配对、处理摘要失效与落盘回滚，以及本地估算与服务端超限双重自动压缩。"
 mermaid: true
+render_with_liquid: false
 permalink: /posts/coding-agent/ch-06/
 ---
 
