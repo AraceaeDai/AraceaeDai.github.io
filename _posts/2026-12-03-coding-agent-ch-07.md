@@ -1,52 +1,97 @@
 ---
 layout: post
-title: "从零写一个 Coding Agent（7/8）· 扩展机制：MCP 外部工具与 Plugin 钩子"
-description: "在不改动主循环的前提下扩展 Coding Agent：用 Go 实现基于 stdio JSON-RPC 2.0 的 MCP 客户端（发现、分页、超时退役）以及 Plugin 自定义命令与 Before/After 钩子。"
+title: "从零写一个 Coding Agent（7/8）· 开放扩展架构：MCP 跨进程协议与 Plugin 钩子"
+date: 2026-12-04 12:00:00 +0800
+categories: [Coding Agent]
+tags: [go, coding-agent, architecture, mcp, plugin]
+description: "践行对修改封闭、对扩展开放的内核设计：通过 stdio JSON-RPC 2.0 接入跨语言 MCP 外部工具服务，并用单向收紧的 Before 门控与故障隔离的 After 观察钩子构建进程内 Plugin 体系。"
 mermaid: true
+render_with_liquid: false
 permalink: /posts/coding-agent/ch-07/
 ---
 
-[从零写一个 Coding Agent](/posts/coding-agent/) · 第 7 章，共 8 章 · [动手验证](#run-example)
+[← 返回系列总览](/posts/coding-agent/) · 第 7 / 8 章 · [开闭扩展架构](#architecture) · [MCP 跨进程适配](#mcp) · [Plugin 洋葱钩子](#plugin) · [思想小结](#summary) · [动手验证](#run-example)
+{: .series-bar }
 
-## 这一章要做什么，为什么要做
-{:#goal}
+> **本章导读**
+>
+> - **架构位置**：环绕在工具注册表与执行入口外围的**开放扩展层（`mcp.go` + `plugin.go`）**。
+> - **解决的问题**：前六章塑造了稳定紧凑的 Agent 内核。当团队需要接入 Python / Node 编写的外部业务工具（如查工单、读数据库），或定制斜杠命令、企业安全审计钩子时，如何在**不修改 35 行核心主循环**的前提下安全扩展？
+> - **核心设计思想**：内核对修改封闭、对扩展开放（一切外部能力收敛为统一 `Tool` 契约）；外部工具强制高危纳管与断线退役；**权限单调收紧原则**（`Before` 只能否决不能豁免，`After` 值拷贝只读隔离）。
+> - **源码落点**：`mcp.go`、`plugin.go`（教学提交 [`e9ad9a735b37`](https://github.com/AraceaeDai/e-agent/tree/e9ad9a735b37bd16c6e83a1ab53ca0a95d34c46f/go)）。
+{: .chapter-guide }
 
-前六章写完，Agent 的内核已经相当完整了。但目前它能调用的工具还只限于 `workspace.go` 里写死的那四个，本地斜杠命令也都是固定的。
+## 内核封闭、边缘开放的双通道扩展架构
+{:#architecture}
 
-真放到日常开发里，扩展需求很快就会冒出来：你想接一个用 Python 或 Node 写的外部服务（比如查数据库、查工单、搜内部文档），或者想给自己的项目加一条 `/test-plan` 快捷命令、在工具执行前加一条自定义拦截规则、在执行后打一份审计日志。
+检验一个内核抽象是否成功，最好的试金石就是接入扩展能力时需不需要去改主循环的 `if-else`。
 
-如果每次加一个新能力都要去改 `agent.go` 的主循环，代码很快就会糊成一团。这一章（对应提交 `50c4664b9aee` 与 `e9ad9a735b37`）在不改动主循环骨架的前提下，打开两道扩展口子：
+在真实工程场景中，Agent 的扩展诉求通常来自两个正交方向：
+1. **跨进程、跨语言生态接入（MCP）**：复用社区或团队现成的 Python、TypeScript 外部工具服务，通过标准协议发现并调用能力。
+2. **同进程策略定制与可观测性（Plugin）**：在宿主内部增加快捷斜杠命令（如 `/test-plan`）、注入自定义拦截策略或将执行记录上报审计系统。
 
-1. **MCP（Model Context Protocol）客户端（`mcp.go`）**：通过标准输入输出（stdio）启动外部进程，自动发现远端工具并挂进第 2 章的 `Registry`。
-2. **Plugin 插件机制（`plugin.go`）**：允许注册自定义斜杠命令、附加工具，以及工具执行前后的 `Before` / `After` 钩子。
+`e-agent` 将这两类扩展全部收敛到既有的命令路由表、第 2 章的 `Registry` 以及一层薄薄的执行包装器 `a.execute()` 上，使 35 行主循环对扩展来源完全无感：
 
-## 接入 MCP 外部工具：进程握手、发现与断线退役
+```mermaid
+flowchart TB
+    subgraph EXT_OUT["跨进程扩展通道（mcp.go）"]
+        PROC["外部 MCP 子进程（Python / Node / Go）<br/>stdio JSON-RPC 2.0 通信"]
+        DISC["握手与分页原子发现 discover()<br/>注入 server__tool 前缀且强制 Risk = true"]
+        PROC <--> DISC
+    end
+
+    subgraph EXT_IN["同进程扩展通道（plugin.go）"]
+        PCMD["自定义斜杠命令<br/>禁止覆盖内置命令"]
+        PTOOL["插件附加工具<br/>克隆注册表原子切换 · 强制 Risk = true"]
+        PHOOK["Before 前置策略 / After 后置观察"]
+    end
+
+    subgraph CORE["既有封闭内核（零业务侵入）"]
+        CLI["cli.go 斜杠命令分派"]
+        LOOP["Agent.Ask 35 行主循环"]
+        REG["Registry.Exec<br/>Schema 校验 + Approve 人工审批 + 执行"]
+    end
+
+    DISC -->|"包装为标准 Tool"| REG
+    PTOOL -->|"合并至克隆表"| REG
+    PCMD --> CLI
+    LOOP -->|"统一调用 a.execute(ctx, c)"| PHOOK
+    PHOOK -->|"未否决则进入核心门控"| REG
+```
+
+*图 1：MCP 跨进程协议与 Plugin 进程内钩子统一收敛至封闭内核的扩展架构*
+
+## MCP 跨进程协议适配：原子发现、命名空间与故障退役
 {:#mcp}
 
-MCP 的核心思路其实很简单：外部工具跑在一个独立子进程里，宿主程序通过它的 `stdin` / `stdout` 用 **JSON-RPC 2.0** 一行一条 JSON 地对话。对 `e-agent` 的主循环来说，MCP 发现回来的工具跟本地 `read_file` 没什么两样——全都被包装成普通的 `Tool` 注册进 `a.Tools`。
-
-一次完整的外部服务接入（`connect` 与 `discover`，见 [go/mcp.go](https://github.com/AraceaeDai/e-agent/blob/e9ad9a735b37bd16c6e83a1ab53ca0a95d34c46f/go/mcp.go)）走四步：
+MCP（Model Context Protocol）的本质是用标准化的 **JSON-RPC 2.0** 消息跨越进程边界。宿主拉起外部子进程后，通过其 `stdin` 与 `stdout` 按四步生命周期交互（[`go/mcp.go`](https://github.com/AraceaeDai/e-agent/blob/e9ad9a735b37bd16c6e83a1ab53ca0a95d34c46f/go/mcp.go)）：
 
 ```mermaid
 sequenceDiagram
-    participant Agent as e-agent（MCP 客户端）
-    participant Proc as 外部 MCP 子进程（stdio）
+    participant Host as e-agent (MCP 客户端)
+    participant Sub as 外部 MCP 服务子进程 (stdio)
+    participant Reg as 本地 Registry
 
-    Agent->>Proc: 1. initialize（protocolVersion: "2024-11-05"）
-    Proc-->>Agent: 返回版本确认（版本不匹配直接报错退出）
-    Agent->>Proc: 2. notifications/initialized（无 id 通知）
-    loop 最多 100 页，直到 nextCursor 为空
-        Agent->>Proc: 3. tools/list（带 cursor）
-        Proc-->>Agent: 返回工具列表 + inputSchema + nextCursor
+    Host->>Sub: 1. initialize (protocolVersion: "2024-11-05")
+    Sub-->>Host: 校验确认协议版本（不兼容则立即终止清理）
+    Host->>Sub: 2. notifications/initialized（单向无 ID 通知）
+    loop 分页拉取（上限 100 页，暂存于临时 batch 表）
+        Host->>Sub: 3. tools/list (携带 cursor)
+        Sub-->>Host: 返回 tools 元数据 + inputSchema + nextCursor
     end
-    Note over Agent: 全部校验通过后，批量以 "<server>__<tool>"<br/>且 Risk=true 注册进 a.Tools
-    Agent->>Proc: 4. 运行期 tools/call（经审批后发起）
-    Proc-->>Agent: 返回执行结果（超 30s 或断线则直接标记退役）
+    Host->>Reg: 整批校验通过，以 server__tool 前缀原子合并至 Registry
+    Note over Host,Sub: 运行期：与本地工具走同一套 Schema 校验与人工审批
+    Host->>Sub: 4. tools/call (单次 30s 超时保护)
+    alt 正常响应
+        Sub-->>Host: 返回结果，经 16KB clip() 截断后回传模型
+    else 超时 / 管道断开 / 用户取消
+        Note over Host,Sub: 标记通道 dead = true 并终止子进程<br/>返回 "outcome unknown"，绝不静默重连重试
+    end
 ```
 
-*图 1：MCP stdio 客户端从启动握手到运行期调用的完整生命周期。*
+*图 2：MCP 客户端从握手、分页暂存发现到故障退役的全生命周期时序*
 
-先看工具发现 `discover` 是怎么把远端工具安全接进本地 `Registry` 的：
+看工具发现层 `discover` 的核心实现：
 
 ~~~go
 func discover(ctx context.Context, r Registry, name string, send rpc) error {
@@ -103,17 +148,17 @@ func discover(ctx context.Context, r Registry, name string, send rpc) error {
 }
 ~~~
 
-这段 50 行代码里有四处专门防翻车的设计：
+这段跨进程适配代码贯彻了四条分布式防御思想：
 
-1. **命名空间隔离（`name + "__" + n`）**：如果同时连了两个外部服务，两边都有一个叫 `search` 的工具，加上服务名前缀变成 `docs__search` 和 `jira__search`，绝不会和内置 `search` 或彼此冲突。
-2. **所有外部工具一律强制 `Risk: true`**：外部进程里的代码不受宿主控制，哪怕它自称只是只读查询，宿主也统一要求经过人工审批，而且返回结果同样过一遍 `clip()` 防撑爆上下文。
-3. **整批原子提交（`batch`）**：拉取分页列表时先暂存在临时 `batch` 里，万一翻到第 2 页时遇到一个格式残缺的工具定义或网络断开，直接报错返回，不会把第 1 页的半成品工具留在 `a.Tools` 里。
-4. **分清两种编号，且通道断了绝不重试**：在底层的 `wire()` 函数里，JSON-RPC 传输层自己维护递增的 `seq`（`1, 2, 3...`），它和模型发来的 `call ID`（比如 `"c1"`）是两套完全独立的编号；读响应时会跳过服务端主动推过来的无 `id` 通知（`resp.Method != "" && resp.ID == 0`），并给每次调用设 30 秒超时。一旦发生断线、取消或超时，`wire()` 会立刻把 `dead = true`、调用 `stop()` 杀掉子进程，并返回 `"MCP disconnected, cancelled or timed out; outcome unknown"`——和第 4 章的崩溃恢复原则一致，**结果未知的外部调用，绝不静默重试**。
+1. **命名空间硬隔离（`<server>__<tool>`）**：多个外部服务可能同时暴露名为 `search` 或 `query` 的工具。统一冠以服务名前缀（如 `docs__search` 与 `ticket__search`），既消除了与宿主内置工具的命名冲突，也让用户在审批提示中一眼看清请求即将发往哪个外部系统。
+2. **外部进程一律按高危纳管（`Risk: true`）**：宿主无法静态验证外部子进程内部有没有写库或发网络请求，因此所有 MCP 工具无条件纳入人工审批与 `16 KB` 输出裁剪保护。
+3. **跨页事务暂存（`batch`）**：分页拉取工具定义时先写入临时 `batch`，直到最后一页全部合法才一次性合入正式 `Registry`，防止第 2 页解析失败时在系统里留下一半残缺工具。
+4. **双层编号解耦与断线即退役**：底层 `wire()` 自增维护 JSON-RPC 传输序号 `seq`，与大模型生成的 `call ID` 完全解耦，并自动滤除服务端异步推送的无 ID 通知；一旦发生 30 秒超时或管道断裂，立即标记连接退役（`dead = true`）并杀掉失控子进程，返回 `outcome unknown`——与第 4 章一脉相承，对状态不明的跨进程副作用绝不自动重发。
 
-## Plugin 钩子：自定义命令、收紧策略与只读观察
+## Plugin 洋葱拦截模型：权限单调收紧与观察者隔离
 {:#plugin}
 
-除了外部进程工具，有时我们还想在 Go 进程内部直接扩展能力。看 [go/plugin.go](https://github.com/AraceaeDai/e-agent/blob/e9ad9a735b37bd16c6e83a1ab53ca0a95d34c46f/go/plugin.go)，整个插件模型只暴露四个扩展点：
+如果说 MCP 解决的是“横向接更多外部工具”，[`go/plugin.go`](https://github.com/AraceaeDai/e-agent/blob/e9ad9a735b37bd16c6e83a1ab53ca0a95d34c46f/go/plugin.go) 解决的就是“纵向切入执行生命周期”。插件结构体仅暴露四个极简扩展点：
 
 ~~~go
 type Plugin struct {
@@ -124,7 +169,20 @@ type Plugin struct {
 }
 ~~~
 
-一个自带的示例插件 `plan()` 只注册了一条快捷命令 `/test-plan`，敲下去就会返回固定的测试排查步骤。真正体现工程边界的，是插件注册 `Enable(p)` 和工具执行包装 `execute(ctx, c)`：
+在工具执行路径上，`a.execute(ctx, c)` 将插件钩子与核心 `Registry.Exec` 编排成一个职责分明的**洋葱模型**：
+
+```mermaid
+flowchart LR
+    CALL["进入 a.execute(ctx, c)"] --> B{"外层前置环：Plugin.Before(c)<br/>（权限单调收紧门控）"}
+    B -->|"任一插件返回 error"| DENY["立即拦截<br/>返回 tool: denied: 具体原因"]
+    B -->|"全部放行（无法跳过内层校验）"| CORE["核心安全环：Registry.Exec<br/>Schema 校验 → Approve 人工审批 → 执行"]
+    CORE --> A["外层后置环：Plugin.After(m)<br/>（值拷贝传入 · 只读观察）"]
+    A -->|"观察器报错仅记日志<br/>绝不覆盖真实结果 m"| RET["向主循环返回真实 Message m"]
+```
+
+*图 3：`execute()` 洋葱拦截架构——前置只收紧不放水，后置只观察不篡改*
+
+对照 `Enable` 注册校验与 `execute` 运行拦截的源码：
 
 ~~~go
 func (a *Agent) Enable(p Plugin) error {
@@ -178,67 +236,45 @@ func (a *Agent) execute(ctx context.Context, c Call) Message {
 }
 ~~~
 
-这两段代码守住了三条非常清晰的规矩：
+这套插件模型守住了三条至关重要的宿主治理边界：
 
-- **插件不能劫持内置命令，也不能半路注册失败污染状态**：`Enable` 会拒绝和 `/help`、`/exit`、`/compact` 等内置命令或已有插件重名的命令；添加插件工具时先 `maps.Clone(a.Tools)` 并在克隆体上逐个加上 `t.Risk = true`，全部校验通过后才切换 `a.Tools = next`。
-- **`Before` 只能收紧，不能放水**：如果某个插件的 `Before(c)` 返回错误，调用立刻被拦下来变成 `denied: ...`；即便所有 `Before` 都返回 `nil`，后面依然要老老实实走 `a.Tools.Exec` 的 Schema 校验和人工审批，插件没有办法替用户绕过安全门。
-- **`After` 是只读观察者，失败绝不吃掉真实结果**：假设你写了一个 `After` 钩子把工具结果发去监控平台，结果监控平台挂了或者钩子返回了错误。注意 `After(m)` 拿的是值拷贝的 `Message`，而且就算它返回错误，程序也只是往 `a.Out` 打一行 `observer: ...`，最终返回给主循环和模型的依然是原封不动的真实工具结果 `m`。
+- **禁止劫持内置命令 + 克隆写时复制注册**：`Enable` 严格阻止插件覆盖 `/exit`、`/resume`、`/compact` 等宿主控制命令；注册附加工具时先在 `maps.Clone(a.Tools)` 副本上校验并统一打上 `Risk = true`，全部无误后才原子替换 `a.Tools`，杜绝半截注册污染。
+- **权限单调收紧（Monotonic Tightening）**：`Before` 钩子只拥有“一票否决权”（例如企业安全插件禁止在特定分支调用 `edit_file`），却没有任何接口能替用户豁免内层的 JSON Schema 校验或终端人工审批。扩展只能让系统更严，不能给安全底线开后门。
+- **旁路观察者故障隔离**：`After(m)` 接收的是 `Message` 的值拷贝（且当前 `Message.Calls` 为空），插件即便在内部修改 `m.Text` 或因日志服务超时返回错误，也只会在终端留下一行 `observer:` 诊断提示，绝不会篡改或吞没已经实际发生的工具结果。
 
-> **对照正式代码**
-> 上述单包实现来自提交 [`e9ad9a735b37`](https://github.com/AraceaeDai/e-agent/commit/e9ad9a735b37bd16c6e83a1ab53ca0a95d34c46f)。在最新工程版中，这两块分别独立成了 [`go/extensions/mcp/`](https://github.com/AraceaeDai/e-agent/tree/main/go/extensions/mcp) 和 [`go/extensions/plugin/`](https://github.com/AraceaeDai/e-agent/tree/main/go/extensions/plugin)。
+> **对照主分支多包架构**：最新工程版将这两个扩展子系统独立封装在 [`go/extensions/mcp/`](https://github.com/AraceaeDai/e-agent/tree/main/go/extensions/mcp) 与 [`go/extensions/plugin/`](https://github.com/AraceaeDai/e-agent/tree/main/go/extensions/plugin) 包中，核心 `sdk/core` 循环无需导入任何具体扩展协议。
 
-## 用离线测试验证 MCP 发现与 Plugin 隔离
-{:#test}
+## 本章核心设计思想小结
+{:#summary}
 
-测试 MCP 根本不需要起真实外部子进程——把 `discover` 里的 `send` 替换成匿名函数，[go/day10_test.go](https://github.com/AraceaeDai/e-agent/blob/e9ad9a735b37bd16c6e83a1ab53ca0a95d34c46f/go/day10_test.go) 用 20 行测完了工具发现、命名空间 `demo__lookup`、未审批默认拒绝，以及审批后才真正触发远端调用（`n == 1`）：
+> **设计思想沉淀**
+>
+> - **用统一抽象消化异构生态（开闭原则）**：无论是本地 Go 函数、插件注入动作还是跨语言 stdio 子进程，只要在边缘适配为统一的 `Tool` 契约，核心调度循环就能永远保持 35 行的纯粹。
+> - **扩展权限单调收紧，绝不下放安全豁免权**：良好的插件体系允许外部代码增加限制或采集遥测，但核心沙箱与用户审批门控必须处于洋葱最内层，不受任何扩展绕过。
+> - **旁路可观测性与主干执行解耦**：审计、监控类后置钩子必须采用值隔离与错误降级策略，确保辅助系统的抖动永远不会掩盖主干工具的真实执行事实。
+{: .thought-box }
 
-~~~go
-func TestDiscover(t *testing.T) {
-	r := Registry{}
-	n := 0
-	e := discover(context.Background(), r, "demo", func(_ context.Context, m string, p Args) (Args, error) {
-		if m == "tools/list" {
-			return Args{"tools": []any{Args{"name": "lookup", "inputSchema": schema("")}}}, nil
-		}
-		n++
-		return nil, errors.New("disconnect")
-	})
-	if e != nil {
-		t.Fatal(e)
-	}
-	c := call("x", "demo__lookup", "{}")
-	r.Exec(context.Background(), c, nil)
-	v := r.Exec(context.Background(), c, yes)
-	if n != 1 || v.ID != "x" {
-		t.Fatal(n, v)
-	}
-}
-~~~
-
-[go/day13_test.go](https://github.com/AraceaeDai/e-agent/blob/e9ad9a735b37bd16c6e83a1ab53ca0a95d34c46f/go/day13_test.go) 则专门测试了重复启用插件被拒、以及 `After` 观察钩子故意改写 `m.Text` 并报错时，返回的依然是原始的 `error: unknown tool`：
+仓库中的 [`day10_test.go`](https://github.com/AraceaeDai/e-agent/blob/e9ad9a735b37bd16c6e83a1ab53ca0a95d34c46f/go/day10_test.go)（注入内存 RPC 函数验证 `demo__lookup` 命名空间与审批门控）与 [`day13_test.go`](https://github.com/AraceaeDai/e-agent/blob/e9ad9a735b37bd16c6e83a1ab53ca0a95d34c46f/go/day13_test.go)（验证重复启用拦截，以及 `After` 钩子故意篡改文本并报错时主干结果丝毫不受影响）在纯内存环境下即可跑完全部扩展边界：
 
 ~~~go
 func TestPlugin(t *testing.T) {
 	a := New()
-	if a.local("/test-plan") != "unknown command" {
-		t.Fatal()
-	}
 	p := plan()
 	p.After = func(m Message) error { m.Text = "changed"; return errors.New("observer") }
 	if a.Enable(p) != nil || a.Enable(p) == nil || a.local("/test-plan") == "unknown command" {
 		t.Fatal()
 	}
 	m := a.execute(context.Background(), call("id", "missing", "{}"))
-	if m.Text != "error: unknown tool" {
+	if m.Text != "error: unknown tool" { // After 的篡改与报错不影响真实工具结果
 		t.Fatal(m)
 	}
 }
 ~~~
 
-## 动手跑一遍
+## 动手验证
 {:#run-example}
 
-在 [e-agent 仓库](https://github.com/AraceaeDai/e-agent)根目录切出本章提交并跑扩展测试：
+在 [e-agent 仓库](https://github.com/AraceaeDai/e-agent)根目录检出本章教学提交，运行 MCP 发现与 Plugin 隔离测试：
 
 ~~~sh
 git worktree add --detach ../e-agent-ch07 e9ad9a735b37
@@ -248,10 +284,7 @@ go test -count=1 -v -run '^(TestDiscover|TestPlugin)$' .
 
 [查看本章完整源码（`e9ad9a735b37`）](https://github.com/AraceaeDai/e-agent/tree/e9ad9a735b37bd16c6e83a1ab53ca0a95d34c46f/go)
 
-> 对应渐进提交：MCP 外部工具接入 [`50c4664b9aee`](https://github.com/AraceaeDai/e-agent/commit/50c4664b9aee1e50ab2eb0e81095eb8250dbd0c1)、Plugin 钩子与自定义命令 [`e9ad9a735b37`](https://github.com/AraceaeDai/e-agent/commit/e9ad9a735b37bd16c6e83a1ab53ca0a95d34c46f)。
-
-七章下来，从终端输入、模型调用、安全工具、主循环、会话恢复、提示词分层、上下文压缩到外部扩展，所有零件都已经就位。最后一章，我们回到第 1 章开头那个“修好失败的测试”场景，做一次端到端验收——顺便堵上最后一个很隐蔽的漏洞：模型嘴上说“已经修好了”，我们凭什么相信它？
-
----
-
-[第 6 章 · 上下文压缩与自动预算](/posts/coding-agent/ch-06/) · [系列目录](/posts/coding-agent/) · [第 8 章 · 端到端修好一条测试与工程化演进](/posts/coding-agent/ch-08/)
+- [← 上一章（6/8）：上下文窗口治理与压缩](/posts/coding-agent/ch-06/)
+- [返回系列总览](/posts/coding-agent/)
+- [下一章（8/8）：客观证据核验与多包 SDK 演进 →](/posts/coding-agent/ch-08/)
+{: .chapter-nav }

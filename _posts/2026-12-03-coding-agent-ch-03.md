@@ -1,27 +1,65 @@
 ---
 layout: post
-title: "从零写一个 Coding Agent（3/8）· 把模型和工具串成闭环：35 行 Agent Loop"
-description: "把第 1 章的模型接口和第 2 章的工具箱接在一起：用 35 行 Go 主循环跑通 model → tool → result 闭环，讲清调用配对、call ID 防重、步数上限与终端串行审批。"
+title: "从零写一个 Coding Agent（3/8）· 调度内核：用 35 行代码串起 Agent Loop"
+date: 2026-12-04 16:00:00 +0800
+categories: [Coding Agent]
+tags: [go, coding-agent, architecture, agent-loop]
+description: "将对话模型与安全工具箱合拢为自主排错闭环：拆解零业务硬编码的“感知—决策—行动”协同架构，以及守护 35 行调度内核的四条核心运行时不变量。"
 mermaid: true
+render_with_liquid: false
 permalink: /posts/coding-agent/ch-03/
 ---
 
-[从零写一个 Coding Agent](/posts/coding-agent/) · 第 3 章，共 8 章 · [动手验证](#run-example)
+[← 返回系列总览](/posts/coding-agent/) · 第 3 / 8 章 · [协同架构](#architecture) · [35 行主循环](#loop) · [运行时不变量](#invariants) · [思想小结](#summary) · [动手验证](#run-example)
+{: .series-bar }
 
-## 这一章要做什么，为什么要做
-{:#goal}
+> **本章导读**
+>
+> - **架构位置**：全系统的心脏——连接无状态推理模型与有状态本地工具沙箱的**核心调度循环（`Agent.Ask`）**。
+> - **解决的问题**：前两章分别造好了“会聊天的脑”和“守规矩的手”。这一章将两者合拢，让程序能够围绕一个目标自主完成“跑测试 → 读报错 → 查源码 → 改文件 → 再验证”的多步闭环。
+> - **核心设计思想**：宿主零业务启发式编码（模型管动态规划，宿主守状态不变量）；工具调用与结果严格一对一配对；调用标识全局防重与步数熔断；单一终端输入所有者原则。
+> - **源码落点**：`model.go`、`agent.go`、`cli.go`（教学提交 [`976434445ad9`](https://github.com/AraceaeDai/e-agent/tree/976434445ad98ee5007d5cff0986a1ff3100661c/go)）。
+{: .chapter-guide }
 
-前两章我们分别做好了两块零件：第 1 章写好了终端多轮聊天和 `Model` 函数签名，第 2 章写好了 `Registry`、Schema 校验、人工审批和四个工作区工具。但到现在为止，它们还是各自孤立的——`Ask` 只会发一次请求拿回纯文本，还不知道工具的存在。
+## 零业务编码的“感知—决策—行动”协同架构
+{:#architecture}
 
-这一章要做的事情很聚焦：**把模型和工具接进同一个 `for` 循环，写出真正能自己“跑测试 → 读报错 → 查文件 → 改代码”的 35 行 Agent Loop（对应提交 `976434445ad9`）。**
+很多人第一次接触 Coding Agent 时，以为程序内部写满了复杂的流程图：“如果用户提到测试失败，就先调 `run_command`，如果退出码非零，再去搜报错里的文件名……”。
+
+事实上，一旦把排查步骤硬编码进宿主程序，它就退化成了一个死板的自动化脚本。真正的 Agent 架构采用的是一种极简的职责分工：**宿主内核一行具体的修 Bug 业务规则都不写，只负责驱动“请求推理 → 执行动作 → 写回观测证据”的通用状态循环。**
 
 ![Claude Code 在耗时任务中展示状态与工具调用](/assets/img/coding-agent/claude-code-session.png)
-*图 1：Claude Code 处理真实任务时的终端画面（截取自 [claude.com/product/claude-code](https://claude.com/product/claude-code)）。一轮用户输入背后，其实触发了多次模型与工具的往返。*
+*图 1：Claude Code 处理真实任务时的终端过程（截取自 [claude.com/product/claude-code](https://claude.com/product/claude-code)）。用户的一句提问在后台展开为多轮模型决策与工具观测的交替接力。*
+{: .fig-caption }
 
-## 消息结构只加了两个字段
-{:#protocol}
+在这个闭环里，推理模型、调度内核与工具沙箱三方各自守住清晰的边界：
 
-为了让模型能提出工具调用、宿主能把执行结果贴回去，第 1 章里极简的 `Message` 和 `Request` 只需要补上几个字段（见 [go/model.go](https://github.com/AraceaeDai/e-agent/blob/976434445ad98ee5007d5cff0986a1ff3100661c/go/model.go)）：
+```mermaid
+flowchart TB
+    subgraph BRAIN["无状态规划层（LLM 推理服务）"]
+        DECIDE["读取历史消息与可用工具清单<br/>决定下一步：发起工具调用 Calls 或直接给出最终回复 Text"]
+    end
+
+    subgraph KERNEL["确定性调度内核（agent.go :: Ask）"]
+        STATE["维护对话账本 a.History"]
+        GUARD["执行运行时不变量检查<br/>Call ID 全局去重 · 步数熔断 Limit · 取消检查 ctx.Err()"]
+        STATE --> GUARD
+    end
+
+    subgraph HANDS["受控执行层（tools.go + workspace.go）"]
+        EXEC["Registry.Exec<br/>Schema 校验 → Diff 预览与人工审批 → 沙箱读写/跑命令"]
+    end
+
+    KERNEL -->|"1. 发送 Messages + Tools 定义"| BRAIN
+    BRAIN -->|"2. 返回 assistant 消息（含 Calls）"| KERNEL
+    KERNEL -->|"3. 逐条分派 Call"| HANDS
+    HANDS -->|"4. 返回绑定 Call.ID 的观测事实"| KERNEL
+    KERNEL -.->|"5. 追加结果到 History，进入下一轮"| BRAIN
+```
+
+*图 2：规划、调度与执行三方解耦的 Agent Loop 协同架构*
+
+为了让这套往返跑通，第 1 章的 `Message` 与 `Request` 协议只需增量扩展三个字段（[`go/model.go`](https://github.com/AraceaeDai/e-agent/blob/976434445ad98ee5007d5cff0986a1ff3100661c/go/model.go)）：
 
 ~~~go
 type Message struct {
@@ -37,36 +75,14 @@ type Request struct {
 }
 ~~~
 
-含义非常直白：
-- 发出请求时，把第 2 章 `a.Tools.Definitions()` 生成的工具清单塞进 `Request.Tools`，告诉模型外面有哪些工具可用。
-- 模型返回时，如果它觉得需要调工具，`Message.Calls` 里就会带上一组 `Call`（每个都有唯一 `ID`、函数名和参数 JSON）；如果它觉得信息够了、`Calls` 为空，说明它准备直接回答用户。
-- 宿主执行完某个 `Call`，就构造一条 `Message{Role: "tool", ID: c.ID, Text: result}` 追加到历史里，下一轮再发给模型。
+去程通过 `Request.Tools` 告知模型有哪些工具契约可用；回程若 `Message.Calls` 非空，代表模型请求宿主代为执行外部动作（此时允许正文 `Text` 为空）；宿主执行完毕后，以 `Role: "tool"` 且携带相同 `tool_call_id` 的消息把观测事实贴回历史。
 
-同时 `Online` 的校验条件也微调了一行：以前要求 `m.Text` 不能为空，现在只要 `m.Text` 不为空**或者** `len(m.Calls) > 0` 就放行——因为很多模型在发起工具调用时，正文 `content` 字段本身就是空的。
-
-## 顺着代码走一遍：35 行 `Agent.Ask`
+## 35 行调度内核的控制流与账本演进
 {:#loop}
 
-把第 1 章 18 行的 `agent.go` 升级成完整的闭环，整个文件也才 59 行，核心 `Ask` 方法只有 35 行（[go/agent.go](https://github.com/AraceaeDai/e-agent/blob/976434445ad98ee5007d5cff0986a1ff3100661c/go/agent.go)）：
+把第 1 章的 `agent.go` 升级为完整的多步闭环后，核心 `Ask` 方法一共只有 35 行（[`go/agent.go`](https://github.com/AraceaeDai/e-agent/blob/976434445ad98ee5007d5cff0986a1ff3100661c/go/agent.go)）：
 
 ~~~go
-type Agent struct {
-	Model   Model
-	History []Message
-	Tools   Registry
-	Approve func(string) bool
-	Out     io.Writer
-	Limit   int
-	Root    string
-}
-
-func New() *Agent {
-	d, _ := os.Getwd()
-	a := &Agent{Model: Online, Tools: Registry{}, Out: io.Discard, Limit: 20, Root: d}
-	Workspace(a.Tools, d)
-	return a
-}
-
 func (a *Agent) Ask(ctx context.Context, s string) string {
 	q := append(append([]Message{}, a.History...), Message{Role: "user", Text: s})
 	seen := map[string]bool{}
@@ -105,58 +121,83 @@ func (a *Agent) Ask(ctx context.Context, s string) string {
 }
 ~~~
 
-看着这段代码，你会发现一个很有意思的事实：**宿主程序里一行“修 Bug 逻辑”都没写。** 它不知道测试挂了该先搜什么、也不知道改完代码该不该重跑，它只忠实地转着这个圈：
+将这 35 行展开为状态控制流，可以清晰看到一次提问如何在“继续探索”与“收敛退出”之间流转：
 
 ```mermaid
 flowchart LR
-    U["用户输入 s"] --> Q["草稿切片 q = History + user"]
-    Q --> M["调用 a.Model(ctx, Request)"]
-    M -->|"出错"| E["直接返回错误<br/>History 不变"]
-    M --> V{"每个 c.ID 非空且未重复？"}
-    V -->|"不合法"| E2["拒绝并中止<br/>History 不变"]
-    V -->|"通过"| C["提交 History = append(q, m)"]
-    C --> T{"len(m.Calls) == 0 ?"}
-    T -->|"是"| R["返回 m.Text，结束本轮"]
-    T -->|"否"| X["逐个执行 a.Tools.Exec<br/>追加 tool 结果到 History"]
-    X -->|"step + 1 < Limit"| Q2["q = History"] --> M
-    X -->|"跑满 Limit"| L["返回 stopped: model step limit"]
+    U["用户输入任务 s"] --> Q["构造候选草稿<br/>q = History + user"]
+    Q --> CHK{"ctx 未取消且<br/>step < Limit ?"}
+    CHK -->|"超步数"| STOP["熔断退出<br/>stopped: model step limit"]
+    CHK -->|"通过"| REQ["调用 a.Model(q, Tools)"]
+    REQ -->|"网络/协议错误"| ERR["中止返回错误<br/>未提交步骤不污染 History"]
+    REQ -->|"拿到消息 m"| IDCHK{"整批预检 m.Calls<br/>ID 非空且不在 seen 中？"}
+    IDCHK -->|"不合法"| IDERR["拒绝整条消息并退出"]
+    IDCHK -->|"合法"| COMMIT["正式写入账本<br/>History = append(q, m)"]
+    COMMIT --> DONE{"len(m.Calls) == 0 ?"}
+    DONE -->|"是（收敛完成）"| ANS["返回最终回答 m.Text"]
+    DONE -->|"否（继续行动）"| RUN["按序执行全部 Calls<br/>逐条追加 tool 结果到 History"]
+    RUN --> NEXT["q = History · step++"] --> CHK
 ```
 
-*图 2：`Agent.Ask` 的主循环流转。*
+*图 3：`Agent.Ask` 35 行调度主循环的完整控制流*
 
-拿一次“修好失败的测试”走一遍，能清楚看到 `a.History` 怎么一步步变长：
+以一次典型的“定位测试失败”为例，消息账本 `a.History` 在三步循环中的增长轨迹如下：
 
-1. **step 0 发请求前**：先抄一份草稿 `q = [user("修好失败的测试")]`，正式 `a.History` 还没动。
-2. **step 0 模型回包**：模型没有直接答复，而是返回 `assistant(calls: [c1: run_command])`。校验通过后，`user` 和这条 `assistant` 一起写入 `a.History`。
-3. **step 0 执行工具**：`a.Tools.Exec` 经用户审批后跑完 `go test`，拿到退出码 1 和报错，把 `tool(id: c1, "exit=1...")` 追在末尾，再把 `q` 指向最新的 `a.History`。
-4. **step 1 模型回包**：模型看到报错指向 `add.go`，提出 `c2: read_file("add.go")`，宿主读完文件把源码和哈希贴回 `a.History`。
-5. **step 2 模型回包**：模型看明白问题后不再附带 `Calls`，直接给出文字结论。循环命中 `len(m.Calls) == 0`，把 `m.Text` 返回，结束。
+```mermaid
+sequenceDiagram
+    participant H as a.History 消息账本
+    participant L as Agent.Ask 循环
+    participant M as 模型服务
+    participant T as 工具沙箱
 
-> **对照正式代码**
-> 上述单包版来自提交 [`976434445ad9`](https://github.com/AraceaeDai/e-agent/commit/976434445ad98ee5007d5cff0986a1ff3100661c)。最新版 `e-agent` 将这套通用循环抽离到了 [`go/sdk/core/loop.go`](https://github.com/AraceaeDai/e-agent/blob/main/go/sdk/core/loop.go) 的 `core.Loop`，在同样骨架上扩展了 `BeforeTool`/`AfterTool` 钩子、挂起恢复（`ErrYield`）、只读并发批次和运行中插话（`NextInput`）。
+    Note over H,T: Step 0：首次推理（先在草稿 q 上试探）
+    L->>M: 发送 [user: "检查测试为什么失败"] + Tools
+    M-->>L: 返回 assistant(calls: [c1: run_command("go test")])
+    L->>H: 校验通过，提交 user + assistant(c1)
+    L->>T: 执行 c1（经用户审批）
+    T-->>L: 返回 exit=1 与断言报错日志
+    L->>H: 追加 tool(id=c1, "exit=1...")
 
-## 主循环里新出现的 3 个坑
-{:#traps}
+    Note over H,T: Step 1：携带真实报错进入第二轮推理
+    L->>M: 发送 [user, assistant(c1), tool(c1)] + Tools
+    M-->>L: 返回 assistant(calls: [c2: read_file("add.go")])
+    L->>H: 提交 assistant(c2)
+    L->>T: 执行 c2（只读免审批）
+    T-->>L: 返回 version 哈希与 return a - b 源码
+    L->>H: 追加 tool(id=c2, "version ...")
 
-相比第 1 章的单轮 `Ask`，加上工具循环后多了三个必须防住的翻车点。
+    Note over H,T: Step 2：信息充足，收敛退出
+    L->>M: 发送完整 5 条上下文
+    M-->>L: 返回纯文本 assistant(calls: [], text: "add.go 第 3 行误写为减号")
+    L->>H: 提交最终 assistant 消息，结束本轮循环
+```
 
-### 1. 工具调用落账后，每一条都必须有回音
+*图 4：多步排错过程中消息账本 `a.History` 的成对演进轨迹*
 
-第 1 章我们说过，发请求前用草稿 `q` 是为了“失败不污染历史”。但在主循环里，一旦过了 `a.History = append(q, m)` 这一行，且 `m.Calls` 非空，规则就反过来了：
+## 守护调度内核的四条运行时不变量
+{:#invariants}
 
-模型在 `m.Calls` 里可能一口气提出 2 个或 3 个工具调用（比如同时读两个文件）。既然带 `Calls` 的 `assistant` 消息已经进了 `a.History`，接下来 `for _, c := range m.Calls` 里的**每一个 `c`** 都必须往 `a.History` 里补一条对应 `ID` 的 `tool` 结果。就算第 2 章里参数校验没过、用户点了拒绝，或者命令跑失败了，`Tools.Exec` 也一样会返回带 `ID: c.ID` 的错误消息写进历史，绝不能半途漏掉某一条——否则下一轮把历史发给模型接口，服务端一看有个 `tool_call_id` 悬在半空没结果，直接把整段会话拒收。
+为什么这段不到 40 行的循环能在真实环境里稳健运转？因为它严格维护了四条系统级不变量：
 
-### 2. 模型抽风时：`seen[c.ID]` 防重和 `a.Limit` 保险丝
+### 1. 提交前事务隔离，提交后配对闭环
 
-大模型不是确定性程序，有时会返回空字符串的 `call ID`，或者在同一批调用、甚至跨轮对话里重复使用前面已经用过的编号。如果宿主程序照单全收，工具结果和调用记录就会彻底错位。
+在 `a.History = append(q, m)` 这一行之前，所有错误（网络超时、空回复、`Call ID` 重复）都会直接中止返回，账本保持原样；但一旦携带 `m.Calls` 的 `assistant` 消息正式写入 `a.History`，**批次内的每一个 `Call` 就都必须写入一条具有相同 `ID` 的 `tool` 结果消息**。
 
-所以 `Ask` 进入循环前先收集历史里出现过的 `ID` 放进 `seen`，每轮收到 `m.Calls` 后先全量校验一遍——只要有一条为空或重复，整条 `m` 都不入 `a.History`，直接返回 `"invalid or duplicate call ID"`。（教学版扫描了历史里已完成工具结果的 `m.ID`；最新工程版 [`sdk/core/loop.go`](https://github.com/AraceaeDai/e-agent/blob/main/go/sdk/core/loop.go) 会同时扫描 `m.ID` 和 `m.Calls`，以覆盖从中断历史恢复的场景。）
+第 2 章 `Registry.Exec` 的设计在这里发挥了关键衔接作用：无论某个调用是参数非法、被用户敲 `N` 拒绝，还是运行报错，它返回的始终是一条合法的 `Message{Role: "tool", ID: c.ID}`。因此账本中永远不会出现“悬空的工具调用”，保证了下一轮发往任何大模型 API 时的协议合法性。
 
-`a.Limit`（默认 20）则是防止模型陷入死循环的保险丝。遇到执拗的模型，改一次代码报错、再改回去又报错，来回打转能把 token 烧干。设了硬上限，跑满 `Limit` 轮就停在 `"stopped: model step limit"`，并且最后一步执行完的工具结果已经留在 `a.History` 里，方便回头复盘它到底卡在哪。
+### 2. 调用编号整批预检，阻断幻觉重放
 
-### 3. 终端里多了审批提示，为什么绝对不能随手 `go a.Ask()`
+大模型并非确定性状态机，偶尔会生成空 `ID` 或重复引用历史中已用过的 `call ID`。如果边执行边检查，可能出现“第 1 个工具已经改了磁盘文件，第 2 个工具才发现 ID 重复被迫中止”的半截脏现场。
 
-接上工具之后，[go/cli.go](https://github.com/AraceaeDai/e-agent/blob/976434445ad98ee5007d5cff0986a1ff3100661c/go/cli.go) 里给 `a.Approve` 挂上了终端确认回调：
+因此内核在提交 `m` 和执行任何工具**之前**，先用 `seen` 集合对本轮 `m.Calls` 做整批原子预检——只要有一个编号异常，整批拒绝，一个工具都不启动。（主分支工程版 [`go/sdk/core/loop.go`](https://github.com/AraceaeDai/e-agent/blob/main/go/sdk/core/loop.go) 进一步同时扫描历史中的 `m.ID` 与 `m.Calls`，连崩溃恢复历史一并覆盖。）
+
+### 3. 用确定性步数上界（`a.Limit`）约束非确定性循环
+
+把循环退出权交给大模型，就必须防范它在同一个编译报错上来回修改试探、陷入死循环烧光 Token。`a.Limit`（默认 20 步）充当了内核的硬熔断器：一旦耗尽步数预算，循环在保存完最后一步工具观测结果后确定性退出，既止住费用损耗，又保留完整现场供人类接手诊断。
+
+### 4. 单一终端输入所有者原则（为什么 CLI 阶段必须串行）
+
+接入工具后，[`go/cli.go`](https://github.com/AraceaeDai/e-agent/blob/976434445ad98ee5007d5cff0986a1ff3100661c/go/cli.go) 为 `a.Approve` 挂载了共享同一个 `bufio.Reader` 的终端审批函数：
 
 ~~~go
 r := bufio.NewReader(in)
@@ -169,14 +210,21 @@ a.Approve = func(detail string) bool {
 }
 ~~~
 
-注意看：`a.Approve` 复用了外层 REPL 循环里**同一个 `bufio.Reader`（`r`）**！
+这里揭示了一条重要的终端架构原则：**同一时刻只能有一个状态机拥有 `stdin` 的解释权。** 如果在普通行式 CLI 里草率地用 `go a.Ask()` 把循环丢到后台协程、同时让外层 REPL 继续读输入，当后台弹出 `Approve? [y/N]` 而用户敲下 `y` 时，两个协程争抢同一个输入流，系统根本无法判定这个 `y` 是“批准改文件”还是“发一条内容为 `y` 的新提问”。
 
-这就解释了为什么不能图省事把 `a.Ask` 写成 `go a.Ask(ctx, s)` 丢到后台跑、让主循环继续在前面等用户输入。试想一下：后台的 `Ask` 正停在终端上问你 `Approve? [y/N] `，你敲了一个 `y` 回车，如果主循环也在同时读 `os.Stdin`，根本说不清这个 `y` 到底算同意改文件，还是被主循环一把抢走，当成一句叫 `y` 的新提问发给了大模型。真要支持运行中插话，得像后来 TUI 版本那样把终端输入权统一收归一个所有者再按状态路由；在简单 CLI 里老老实实串行执行，反而最干净。
+所以在行式 CLI 形态下，严格串行是最自洽的架构；直到第 8 章升级为独占键盘事件循环的全屏 TUI，由 UI 状态机统一接管输入路由后，我们才在此基础上安全地打开运行中插话（`/steer`）与排队（`/follow`）。
 
-## 不连真模型，把闭环和上限测透
-{:#test}
+## 本章核心设计思想小结
+{:#summary}
 
-仓库里的 [go/day06_test.go](https://github.com/AraceaeDai/e-agent/blob/976434445ad98ee5007d5cff0986a1ff3100661c/go/day06_test.go) 用 12 行代码验证了步数上限触发后会正确停止，且工具结果已经写进了 `a.History[2]`：
+> **设计思想沉淀**
+>
+> - **智能归模型，不变量归内核**：不要在宿主代码里硬编码任务步骤。把“下一步做什么”彻底交给模型的上下文推理，把“ID 唯一、调用配对、步数封顶、输入互斥”牢牢锁在确定性的 35 行内核里。
+> - **先整批校验，再产生副作用**：面对模型一次返回的多个工具请求，先完成全部元数据合法性预检再落账执行，避免部分执行带来的状态撕裂。
+> - **错误也是观测闭环的一部分**：工具被拒或执行失败不是调度循环崩溃的理由，将失败原因结构化回填进历史账本，模型才能在下一轮自我修正或礼貌停手。
+{: .thought-box }
+
+仓库中的 [`day06_test.go`](https://github.com/AraceaeDai/e-agent/blob/976434445ad98ee5007d5cff0986a1ff3100661c/go/day06_test.go) 用 12 行代码验证了步数熔断不变量——将 `a.Limit` 设为 `1`，确认触发上限时准时停在 `stopped: model step limit`，且当轮工具回执已准确写入 `a.History[2]`：
 
 ~~~go
 func TestLoop(t *testing.T) {
@@ -191,47 +239,10 @@ func TestLoop(t *testing.T) {
 }
 ~~~
 
-沿着同一个方式，可以再补两条离线测试，把“两轮闭环正常收尾”和“重复 call ID 不污染历史”一起验证：
-
-~~~go
-func TestLoopFlowAndDupID(t *testing.T) {
-	t.Run("two-step loop", func(t *testing.T) {
-		a := New()
-		step := 0
-		a.Model = func(_ context.Context, req Request) (Message, error) {
-			step++
-			if step == 1 {
-				return Message{Role: "assistant", Calls: []Call{call("c1", "missing", "{}")}}, nil
-			}
-			if last := req.Messages[len(req.Messages)-1]; last.Role != "tool" || last.ID != "c1" {
-				t.Fatalf("unexpected last message: %+v", last)
-			}
-			return Message{Role: "assistant", Text: "done"}, nil
-		}
-		if got := a.Ask(context.Background(), "check"); got != "done" || len(a.History) != 4 {
-			t.Fatalf("got=%q len=%d", got, len(a.History))
-		}
-	})
-
-	t.Run("duplicate call id rejected", func(t *testing.T) {
-		a := New()
-		a.Model = func(context.Context, Request) (Message, error) {
-			return Message{
-				Role:  "assistant",
-				Calls: []Call{call("dup", "missing", "{}"), call("dup", "missing", "{}")},
-			}, nil
-		}
-		if got := a.Ask(context.Background(), "hi"); got != "invalid or duplicate call ID" || len(a.History) != 0 {
-			t.Fatalf("got=%q history=%+v", got, a.History)
-		}
-	})
-}
-~~~
-
-## 动手跑一遍
+## 动手验证
 {:#run-example}
 
-在 [e-agent 仓库](https://github.com/AraceaeDai/e-agent)根目录切出本章提交并跑测试：
+在 [e-agent 仓库](https://github.com/AraceaeDai/e-agent)根目录检出本章教学提交并运行主循环测试：
 
 ~~~sh
 git worktree add --detach ../e-agent-ch03 976434445ad9
@@ -239,12 +250,9 @@ cd ../e-agent-ch03/go
 go test -count=1 -v -run '^TestLoop$' .
 ~~~
 
-[查看本章完整源码（`976434445ad9`）](https://github.com/AraceaeDai/e-agent/tree/976434445ad98ee5007d5cff0986a1ff3100661c/go) · [正式多包循环实现（`sdk/core/loop.go`）](https://github.com/AraceaeDai/e-agent/blob/main/go/sdk/core/loop.go) · 参考资料：[Pi 的工作原理](https://docs.pi.dev/latest/how-pi-works)
+[查看本章完整源码（`976434445ad9`）](https://github.com/AraceaeDai/e-agent/tree/976434445ad98ee5007d5cff0986a1ff3100661c/go) · [对照主分支通用循环（`sdk/core/loop.go`）](https://github.com/AraceaeDai/e-agent/blob/main/go/sdk/core/loop.go)
 
-> Go 实现见提交 [`976434445ad9`](https://github.com/AraceaeDai/e-agent/commit/976434445ad98ee5007d5cff0986a1ff3100661c)。
-
-到这一章为止，一个能读代码、经审批改文件、跑测试再把结果喂回模型的 Coding Agent 已经能跑起来了。但它有个很现实的短板：所有历史都躺在内存里，关掉终端就没了；更棘手的是，如果 Agent 正在跑一个改文件或执行脚本的工具，进程突然崩了或者被强杀了，重新打开以后怎么知道那个工具到底执行完没有？下一章我们给它加上持久化会话与崩溃恢复。
-
----
-
-[第 2 章 · 工具、审批与工作区操作](/posts/coding-agent/ch-02/) · [系列目录](/posts/coding-agent/) · [第 4 章 · 持久化会话与崩溃恢复](/posts/coding-agent/ch-04/)
+- [← 上一章（2/8）：工具与安全边界](/posts/coding-agent/ch-02/)
+- [返回系列总览](/posts/coding-agent/)
+- [下一章（4/8）：持久化会话与崩溃恢复 →](/posts/coding-agent/ch-04/)
+{: .chapter-nav }

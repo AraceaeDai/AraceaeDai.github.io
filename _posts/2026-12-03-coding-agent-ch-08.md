@@ -1,29 +1,56 @@
 ---
 layout: post
-title: "从零写一个 Coding Agent（8/8）· 端到端修好一条测试与工程化演进"
-description: "收官之章：加上工具证据核验防止模型虚报修复成功，在真实测试模块上走完复现、修改、重跑与恢复追问的全链路，并对照拆解 e-agent 如何从单包原型演进到多包 SDK、SSE 流式与全屏 TUI。"
+title: "从零写一个 Coding Agent（8/8）· 客观证据核验与多包 SDK 工程化演进"
+date: 2026-12-04 11:00:00 +0800
+categories: [Coding Agent]
+tags: [go, coding-agent, architecture, sdk, tui]
+description: "全系列收官之章：用宿主客观证据状态机约束大模型的口头修复结论，走完故障模块复现、修改、重跑与跨进程恢复的全栈闭环，并系统拆解从 800 行单包原型到多包 Go SDK、SSE 流式重组与全屏 TUI 控制队列的工程化架构。"
 mermaid: true
+render_with_liquid: false
 permalink: /posts/coding-agent/ch-08/
 ---
 
-[从零写一个 Coding Agent](/posts/coding-agent/) · 第 8 章，共 8 章 · [动手验证](#run-example)
+[← 返回系列总览](/posts/coding-agent/) · 第 8 / 8 章 · [客观证据状态机](#evidence) · [全栈毕业闭环](#repair) · [多包工程架构演进](#evolution) · [全系列思想总结](#summary) · [动手验证](#run-example)
+{: .series-bar }
 
-## 这一章要做什么，为什么要做
-{:#goal}
+> **本章导读**
+>
+> - **架构位置**：全系统的**交付核验出口（`report.go`）**，以及从单包教学原型迈向生产级**多包 Go SDK 与全屏 TUI** 的完整工程架构映射。
+> - **解决的问题**：大模型有时会在改完代码但未跑测试、甚至测试退出码仍为 `1` 时自信宣称“Bug 已修复”。宿主如何用客观事实约束最终结论？此外，单包原型如何进一步支持 SSE 流式输出、SDK 嵌入和运行中随时插话（`/steer`）？
+> - **核心设计思想**：**分离模型主观陈述（Claim）与宿主客观证据（Ground Truth）**；用结构化事件流解耦内核与 UI；用单一输入状态机驱动并发控制队列（`/steer` 与 `/follow`）。
+> - **源码落点**：`report.go`（教学终版提交 [`0f25934be177`](https://github.com/AraceaeDai/e-agent/tree/0f25934be1772e77dbcd2e03d25b9931189ceb2b/go)）及主分支多包工程实现。
+{: .chapter-guide }
 
-回到第 1 章开头那个场景：你在终端里敲一句“帮我修好这个失败的测试”，希望 Agent 自己跑测试、查代码、经你批准改文件、重跑变绿，重启后还能追问它改了哪一行。
-
-前面七章已经把所有零件造齐了，但在真正交付之前，还有一个用过 AI 编程工具的人都遇到过的尴尬问题：**模型有时会“嘴上说修好了”。** 比如它改完 `add.go` 就自信满满地回复“问题已修复”，压根没重跑 `go test`；或者重跑了、退出码明明是 `1`，它却在总结里含糊其辞地说“逻辑已经修正”。
-
-这一章做两件事收尾：
-
-1. **给主循环加上客观证据核验（`report.go`，提交 `0f25934be177`）**，并在极小故障项目 `testdata/calculator` 上走完从复现到恢复追问的完整闭环。
-2. **对照最新工程版 `e-agent`**，看看这套不到 800 行的单包原型，后来是怎么拆成可嵌入的多包 Go SDK、接上 SSE 流式输出和全屏 TUI，并安全实现运行中插话（`/steer`）与排队（`/follow`）的。
-
-## 凭证据说话，不轻信模型的口头结论：`report.go`
+## 不轻信口头结论：基于宿主观测的客观证据状态机
 {:#evidence}
 
-为了防止模型虚报战果，宿主程序不能只把 `m.Text` 原样打印出来，而是要在工具执行完之后自己记一本客观的“事实账”（[go/report.go](https://github.com/AraceaeDai/e-agent/blob/0f25934be1772e77dbcd2e03d25b9931189ceb2b/go/report.go)，一共 36 行）：
+重度使用过 AI 编程工具的工程师都遇到过一种隐蔽的翻车现象：模型改完源文件后忘了重跑测试，或者最后一次 `go test` 明明返回了非零退出码，模型却在最终总结里信誓旦旦地汇报“所有问题均已解决”。
+
+根源在于，模型的最终文本本质上只是**概率生成的主观陈述（Model Claim）**，而工具沙箱捕获到的文件写入与子进程退出码才是**确定性的客观事实（Host Ground Truth）**。
+
+为了堵上这最后一环，[`go/report.go`](https://github.com/AraceaeDai/e-agent/blob/0f25934be1772e77dbcd2e03d25b9931189ceb2b/go/report.go) 在宿主侧维护了一个极简却严格的**客观证据状态机**：
+
+```mermaid
+stateDiagram-v2
+    [*] --> Clean: 会话初始态（Edited 为 false，LastCommand 为空）
+    Clean --> EditedUnverified: edit_file 成功落盘（Edited 置 true，清空旧 LastCommand）
+    Clean --> CommandPassed: run_command 退出码 == 0
+    Clean --> CommandFailed: run_command 退出码 != 0
+
+    CommandPassed --> EditedUnverified: 再次发生 edit_file（旧通过记录立即作废）
+    CommandFailed --> EditedUnverified: 再次发生 edit_file
+
+    EditedUnverified --> CommandPassed: 编辑后重跑命令且 exit == 0
+    EditedUnverified --> CommandFailed: 编辑后重跑命令但 exit != 0
+
+    EditedUnverified --> ReportWarn: 模型收尾，强制附注 changes unverified
+    CommandFailed --> ReportFail: 模型收尾，强制前置 Unresolved command failure
+    CommandPassed --> ReportOK: 模型收尾，附上 Recorded evidence exit=0
+```
+
+*图 1：`report.go` 编辑与命令验证证据状态机——任何新编辑都会使此前的测试通过证据自动失效*
+
+对应的 36 行实现直接挂接在主循环的工具执行点（`a.record`）与最终收敛出口（`a.report`）上：
 
 ~~~go
 func (a *Agent) record(c Call, m Message) {
@@ -60,115 +87,127 @@ func (a *Agent) report(text string) string {
 }
 ~~~
 
-在主循环里，每跑完一个工具就调一次 `a.record(c, v)`，等模型不再调工具准备收尾时，用 `return a.report(m.Text)` 替代直接 `return m.Text`。这里有三个非常细心的设计：
+状态机里最精妙的一笔在于 `case "edit_file":` 中的 **`a.LastCommand = ""`**：哪怕上一分钟测试刚刚全绿，只要模型在最后一刻又顺手改了一行代码却没重跑验证，此前的通过证据立刻作废，最终报告会如实打出 `changes unverified: no completed command after edit`，把“模型说了什么”和“宿主亲眼验证了什么”在视觉上彻底切开。
 
-- **一改文件，旧的测试通过记录立刻作废**：只要 `edit_file` 成功落盘，`a.Edited` 置为 `true`，同时把之前的 `a.LastCommand` 清空。如果模型改完文件就想直接宣布胜利、`report` 会立刻追附一句 `changes unverified: no completed command after edit`。
-- **失败的命令盖不住**：如果最后一次 `run_command` 退出码不是 `0`，哪怕模型正文写着 `"fixed"`，最终返回给用户的文本开头都会被强制标上 `Unresolved command failure: FAILED: ...` 和 `Unverified model response:`。
-- **区分了“模型说的”和“宿主亲眼看到的”**：所有正常通过的修复，都会把模型回复和宿主记录的真实退出码分两行打印出来（`Model: ...` 和 `Recorded evidence: ... exit=0`），用户一眼就能分辨哪句是模型推理、哪句是真实执行结果。
-
-## 端到端走一遍：修好 `testdata/calculator`
+## 全栈毕业闭环：端到端修复 `testdata/calculator`
 {:#repair}
 
-仓库里的故障样例 [go/testdata/calculator/](https://github.com/AraceaeDai/e-agent/tree/0f25934be1772e77dbcd2e03d25b9931189ceb2b/go/testdata/calculator) 故意做得很小，把注意力全留给 Agent 的行为：
+至此，前面八章打造的所有模块终于在贯穿全系列的故障项目 [`go/testdata/calculator/`](https://github.com/AraceaeDai/e-agent/tree/0f25934be1772e77dbcd2e03d25b9931189ceb2b/go/testdata/calculator)（`Add(a, b)` 误写为 `return a - b`）上完成合拢。
 
-~~~go
-// add.go
-package calculator
+在 [`go/day14_test.go`](https://github.com/AraceaeDai/e-agent/blob/0f25934be1772e77dbcd2e03d25b9931189ceb2b/go/day14_test.go) 的端到端验收测试 `TestRepair` 中，一次完整的故障修复加跨进程会话恢复，清晰串联起了整套系统的每一层机制：
 
-func Add(a, b int) int { return a - b }
-~~~
+```mermaid
+sequenceDiagram
+    actor User as 用户 / 验收测试
+    participant AgentA as 实例 A (Prompt + Loop + Report)
+    participant Sandbox as 工作区沙箱 (OpenRoot + 哈希锁)
+    participant Disk as Session.json (双阶段落盘)
+    participant AgentB as 全新实例 B (模拟重启后进程)
 
-~~~go
-// add_test.go
-package calculator
+    User->>AgentA: "修好失败的测试"（入口动态装配 AGENTS.md 与 Skills 目录）
+    AgentA->>Disk: 预写 Started="fail"
+    AgentA->>Sandbox: 1. run_command(["go","test","./..."])（经审批）
+    Sandbox-->>AgentA: 返回 exit=1, "Add(2,3)=-1, want 5"（登记 FAILED 证据）
+    AgentA->>Sandbox: 2. search("Add") & 3. read_file("add.go")（只读免审批，获取哈希 V1）
+    AgentA->>Disk: 预写 Started="edit"
+    AgentA->>Sandbox: 4. edit_file(version=V1, a - b 改为 a + b)（预览 Diff → 审批 → 二次验哈希原子替换）
+    Note over AgentA: 编辑成功，自动清空旧命令记录（进入 EditedUnverified 态）
+    AgentA->>Sandbox: 5. run_command(["go","test","./..."])
+    Sandbox-->>AgentA: 返回 exit=0, "ok calculator"（更新为 VerifiedPass 态）
+    AgentA->>Disk: 落盘完整历史与 Stop 摘要
+    AgentA-->>User: 输出 Model 结论 + "Recorded evidence: ... exit=0"
 
-import "testing"
+    Note over User,AgentB: 模拟关闭终端并重启新进程
+    User->>AgentB: 执行 /resume sessionID（四道校验通过，还原完整上下文）
+    User->>AgentB: 追问 "刚才改了哪一行？"
+    AgentB-->>User: 基于存档中的 edit_file Diff 证据准确复述修改细节
+```
 
-func TestAdd(t *testing.T) {
-	if got := Add(2, 3); got != 5 {
-		t.Fatalf("Add(2,3)=%d, want 5", got)
-	}
-}
-~~~
+*图 2：串联全系列 8 章模块的端到端故障修复与跨进程恢复时序全景*
 
-在 [go/day14_test.go](https://github.com/AraceaeDai/e-agent/blob/0f25934be1772e77dbcd2e03d25b9931189ceb2b/go/day14_test.go) 的 `TestRepair` 里，前面七章写的所有模块第一次完整串联到了一起：
-
-~~~text
-> 帮我修好这条失败的测试
-tool fail run_command  -> {"exit":1,"stdout":"--- FAIL: TestAdd: Add(2,3)=-1, want 5"}
-tool find search       -> add.go:3: func Add(a, b int) int { return a - b }
-tool read read_file    -> version <sha256>\n1 package calculator\n3 func Add...
-tool edit edit_file    -> Approve? [y/N] y -> 已原子替换为 return a + b
-tool pass run_command  -> {"exit":0,"stdout":"ok calculator"}
-Model: finished
-Recorded evidence: {"argv":["go","test","./..."]} exit=0
-
-# 模拟重启：新建一个 Agent 实例，用 /resume 恢复刚才的会话
-> 刚才改了哪一行？
-# 恢复后的历史里完整保留着 edit_file 的 diff 证据，模型能直接指出 a - b -> a + b
-~~~
-
-整条链路上没有任何魔法：
-- `fail` 用 `run_command` 拿到了真实的 `exit=1`；
-- `find` 和 `read` 都是只读工具，自动放行并拿到文件版本哈希；
-- `edit` 拿着版本哈希通过 `Preview` 和审批后原子写入，并清空旧命令记录；
-- `pass` 重跑 `go test ./...` 拿到 `exit=0`，让 `report()` 输出了可核验的证据；
-- 最后新建一个全新 `Agent` 实例 `b`，只靠磁盘上的会话 JSON 完成 `/resume`，把上下文接上并回答追问。
-
-## 从单包教学原型，演进到多包工程版 `e-agent`
+## 从 800 行单包原型到生产级多包工程架构
 {:#evolution}
 
-到这里，全系列 8 章对应的单包教学代码（提交 `c421b6e0e5f5` 到 `0f25934be177`）已经全部跑通。所有核心文件平铺在 `go/` 根目录，总共不过几百行，非常适合顺着 git 历史从头读到尾。
-
-但如果要把它当成一个每天真的在用的工具，或者嵌入到别的 Go 服务里，单包结构就会碰到几个新需求：
-
-1. **流式输出（SSE）**：等大模型憋完一整段代码才吐出来太慢了，需要边生成边刷新屏幕。
-2. **全屏终端界面与运行中插话**：第 3 章我们聊过，在简单 CLI 里不能随手并发 `go a.Ask()`，因为审批提示会和主循环抢 `os.Stdin`。要想支持模型干活到一半时随时插话（`/steer`）或者把下一条指令排进队列（`/follow`），必须把终端输入收归一个统一的状态机来管理。
-3. **可观测事件流与 SDK 嵌入**：外部程序调用 Agent 时，往往想订阅每一步的状态变化（发请求、跑工具、审批、压缩）并统一做密钥脱敏，而不是去解析 `fmt.Fprintln` 打出来的纯文本。
-
-所以在完成教学提交之后，[e-agent](https://github.com/AraceaeDai/e-agent) 仓库主分支继续演进成了多包工程架构：
+按章演进的单包原型（`package agent`，核心代码不到 800 行）刻意把所有文件平铺在 `go/` 根目录下，最大化降低了理解核心机制的认知门槛。当这套内核进一步走向日常主力开发工具与可嵌入组件时，主分支演进出了职责清晰的多包工程架构，重点解决了三项生产级架构命题：
 
 ```mermaid
 flowchart LR
-    subgraph TUT["单包教学版（提交 0f25934 · go/）"]
-        T1["cli.go / report.go"]
-        T2["agent.go / compact.go / budget.go"]
-        T3["tools.go / workspace.go / session.go"]
-        T4["model.go / prompt.go / skills.go / mcp.go / plugin.go"]
+    subgraph PROTO["单包教学终版（0f25934 · 平铺于 go/）"]
+        P1["cli.go + report.go"]
+        P2["agent.go + compact.go + budget.go"]
+        P3["tools.go + workspace.go + session.go"]
+        P4["model.go + prompt.go + skills.go + mcp.go + plugin.go"]
     end
 
-    subgraph ENG["最新工程版（多包 SDK + TUI）"]
-        E1["cmd/eagent + internal/cli + internal/tui + internal/output"]
-        E2["sdk + sdk/runtime + sdk/core（通用循环、控制队列与事件流）"]
-        E3["tools/file + tools/shell + workspace/local + sdk/session"]
-        E4["providers/openai（SSE 流式）+ extensions/skill,mcp,plugin"]
+    subgraph PROD["主分支多包工程架构（SDK + 事件总线 + 全屏 TUI）"]
+        M1["cmd/eagent + internal/cli + internal/tui + internal/output"]
+        M2["sdk + sdk/runtime + sdk/core + sdk/event（通用循环、控制队列与自动脱敏事件流）"]
+        M3["sdk/tool + sdk/policy + tools/file,shell + workspace/local + sdk/session"]
+        M4["providers/openai（SSE 流式重组）+ extensions/skill,mcp,plugin"]
     end
 
-    T1 -->|"拆离展示层，新增全屏 TUI"| E1
-    T2 -->|"抽取 core.Loop、controlState 与 Event"| E2
-    T3 -->|"抽象 Workspace 与公开工具契约"| E3
-    T4 -->|"独立扩展包与流式分片拼接"| E4
+    P1 -->|"UI 与内核彻底解耦"| M1
+    P2 -->|"抽取无 I/O 依赖的 core.Loop"| M2
+    P3 -->|"接口化沙箱与策略引擎"| M3
+    P4 -->|"流式分片聚合与独立扩展包"| M4
 ```
 
-*图 1：从单包教学版到最新多包工程版的模块演进对照。*
+*图 3：从单包教学原型到主分支多包工程版的架构演进映射*
 
-几个关键演进点都可以在主分支直接对照源码来看：
+### 1. 协议适配演进：SSE 流式输出与分片工具调用重组
 
-- **SSE 流式拼接（[`go/providers/openai/stream.go`](https://github.com/AraceaeDai/e-agent/blob/main/go/providers/openai/stream.go)）**：逐行解析 SSE chunk，实时回调增量正文（`Delta.Content`）和推理片段（`Delta.Reasoning`），同时按 `Index` 把分片发来的 `tool_calls` 参数重新拼回完整的 `Call`——外层的 `core.Loop` 依然只看到一条规整的 `Message`。
-- **运行中控制队列（[`go/sdk/runtime/control.go`](https://github.com/AraceaeDai/e-agent/blob/main/go/sdk/runtime/control.go) + [`go/internal/tui/`](https://github.com/AraceaeDai/e-agent/tree/main/go/internal/tui)）**：TUI 独占终端输入后，通过 `controlState` 维护 `steering`（插话）和 `follow`（排队）两个队列，结合 `core.Loop` 的 `NextInput` 和 `ErrYield` 挂起恢复，在不抢占标准输入的前提下把并发交互做了出来。
-- **像普通 Go 库一样嵌入（[`examples/sdk/main.go`](https://github.com/AraceaeDai/e-agent/blob/main/examples/sdk/main.go)）**：拆包之后，任何 Go 项目都可以直接引入 `eagent/sdk`，订阅结构化事件流（自动经过 `sdk/event/redact.go` 脱敏）：
+在交互体验上，等待模型完整生成几百行分析才一次性刷新屏幕显得过于迟钝。主分支 [`go/providers/openai/stream.go`](https://github.com/AraceaeDai/e-agent/blob/main/go/providers/openai/stream.go) 在不改变外层 `core.Loop` 消息语义的前提下实现了流式适配：一边逐块解析 SSE `Delta.Content` 与 `Delta.Reasoning` 实时推送给界面渲染，一边按 `Index` 在后台缓冲区将碎成数十片的 `tool_calls` JSON 参数重新拼装成完整的 `Call` 数组。**流式的复杂性被彻底消化在适配层内部，内核循环看到的依然是一条干净完整的 `Message`。**
+
+### 2. 交互并发演进：单一输入状态机驱动 `/steer` 插话与 `/follow` 排队
+
+还记得第 3 章留下的那个架构伏笔吗？在简单行式 CLI 中不能并发跑 `go a.Ask()`，否则后台弹出的 `Approve? [y/N]` 会和前台读取新指令争抢同一个 `os.Stdin`。
+
+主分支通过 [`go/internal/tui/`](https://github.com/AraceaeDai/e-agent/tree/main/go/internal/tui) 全屏状态机与 [`go/sdk/runtime/control.go`](https://github.com/AraceaeDai/e-agent/blob/main/go/sdk/runtime/control.go) 彻底优雅地解开了这道题：
+
+```mermaid
+flowchart TB
+    KEY["用户键盘物理输入（TUI 独占唯一读取权）"] --> MODE{"TUI 当前界面焦点状态机"}
+    MODE -->|"正处于审批弹窗态"| APR["将按键路由给当前挂起工具的审批 Channel"]
+    MODE -->|"Agent 空闲态"| RUN["直接启动新一轮 Runtime 任务"]
+    MODE -->|"Agent 运行中：敲入 /steer 指令"| STEER["推入高优 steering 插话队列<br/>当前工具步一结束立即注入下一轮上下文纠偏"]
+    MODE -->|"Agent 运行中：敲入 /follow 指令"| FOLLOW["推入 follow 续航队列<br/>等当前任务完整收敛后自动接续执行"]
+    MODE -->|"Agent 运行中：取消快捷键"| CANCEL["触发当前任务 Context 取消"]
+
+    APR & STEER & FOLLOW & CANCEL --> LOOP["后台 sdk/core :: Loop<br/>在每步边界轮询 NextInput，全程不直接碰 Stdin"]
+```
+
+*图 4：TUI 独占输入所有权并通过 `steering` / `follow` 双队列与后台内核安全协同的架构*
+
+只要后台内核绝不自己去读 `os.Stdin`，而是由 TUI 作为**唯一输入所有者**根据当前交互状态将按键显式分流到“审批通道”“高优插话队列（`steering`）”或“后续排队队列（`follow`）”，并发交互与人工审批就能严丝合缝地共存。
+
+### 3. 可嵌入性演进：脱敏事件流与纯粹的 Go SDK
+
+剥离了 `fmt.Fprintln` 终端硬编码后，内核所有的状态变迁（推理开始、流式增量、工具审批、压缩触发、证据产出）统一收敛为经过 [`go/sdk/event/redact.go`](https://github.com/AraceaeDai/e-agent/blob/main/go/sdk/event/redact.go) 自动脱敏的结构化事件流。任何外部 Go 服务只需三行代码即可将整套 Coding Agent 嵌入自身业务（见 [`examples/sdk/main.go`](https://github.com/AraceaeDai/e-agent/blob/main/examples/sdk/main.go)）：
 
 ~~~go
-a := agent.NewAt(root)
+a := agent.NewAt(projectRoot)
 a.OnEvent = func(e agent.Event) { fmt.Println(e.Sequence, e.Kind) }
-// 不替换 a.Model 时默认调用已配置的在线模型；离线测试可注入假模型函数
-result, err := a.Run(context.Background(), "hello")
+result, err := a.Run(ctx, "定位并修复当前模块失败的单元测试")
 ~~~
 
-## 动手跑一遍
+## 全系列架构思想回顾
+{:#summary}
+
+> **回望 8 章：什么才是一个可靠的 Coding Agent？**
+>
+> 回头看这趟从 130 行聊天程序到完整工程 SDK 的旅程，你会发现 Coding Agent 真正的核心竞争力从来不在花哨的提示词技巧，而在于**确定性系统工程对非确定性大模型的驯化与托底**：
+>
+> - **用最小内核承载最大弹性**：核心调度循环始终只有三十余行，不写死一条业务规则，把规划自由度完全释放给模型，同时用 `Registry`、`MCP` 与 `Plugin` 向外无限延展能力边界。
+> - **对一切外部跨越保持敬畏**：跨网络请求做超时与脱敏，跨文件读写上 `os.OpenRoot` 与哈希乐观锁，跨进程崩溃做 `Started` 双次落盘与禁止盲目重试，跨模型汇报用宿主真实退出码做客观核验。
+> - **用分层视图治理稀缺上下文**：系统提示词按轮无状态装配，`SKILL.md` 目录常驻而正文单次消费，长历史保留审计原件而仅移动 `user` 对齐的视图切点 `Cut`。
+>
+> 当每一层都守住了自己的状态不变量，大模型强大的推理能力才能真正转化为工程现场可信赖的生产力。
+{: .thought-box }
+
+## 动手验证
 {:#run-example}
 
-先在教学终版提交 `0f25934be177` 上跑完端到端修复与几组关键回归测试（包含真实 `go test` 子进程、证据核验、保存失败回滚与 MCP 分页）：
+在 [e-agent 仓库](https://github.com/AraceaeDai/e-agent)根目录检出教学终版提交，运行包含真实 `go test` 子进程执行、客观证据拦截、保存失败回滚与 MCP 分页发现在内的完整验收套件：
 
 ~~~sh
 git worktree add --detach ../e-agent-ch08 0f25934be177
@@ -176,19 +215,15 @@ cd ../e-agent-ch08/go
 go test -count=1 -v -run '^(TestRepair|TestFailedEvidence|TestSaveRollback|TestPagination)$' .
 ~~~
 
-也可以直接回到仓库主分支，运行最新多包工程版的全量离线测试，或直接启动全屏 TUI 体验：
+也可以直接切回主分支，运行多包工程版全量测试或启动全屏 TUI 亲自体验：
 
 ~~~sh
 cd /path/to/e-agent/go
 go test ./...
 ~~~
 
-[查看教学终版源码（`0f25934be177`）](https://github.com/AraceaeDai/e-agent/tree/0f25934be1772e77dbcd2e03d25b9931189ceb2b/go) · [查看多包工程架构说明（`docs/architecture.md`）](https://github.com/AraceaeDai/e-agent/blob/main/docs/architecture.md) · [SDK 嵌入示例（`examples/sdk/main.go`）](https://github.com/AraceaeDai/e-agent/blob/main/examples/sdk/main.go)
+[查看教学终版源码（`0f25934be177`）](https://github.com/AraceaeDai/e-agent/tree/0f25934be1772e77dbcd2e03d25b9931189ceb2b/go) · [阅读多包工程架构文档（`docs/architecture.md`）](https://github.com/AraceaeDai/e-agent/blob/main/docs/architecture.md) · [查看 SDK 嵌入示例（`examples/sdk/main.go`）](https://github.com/AraceaeDai/e-agent/blob/main/examples/sdk/main.go)
 
-> 教学终版实现见提交 [`0f25934be177`](https://github.com/AraceaeDai/e-agent/commit/0f25934be1772e77dbcd2e03d25b9931189ceb2b)。
-
-回头看这 8 章，从第 1 章 130 行的终端多轮聊天程序起步，一步步补上安全工具、35 行主循环、双次落盘恢复、`AGENTS.md` 与 Skills、上下文压缩、MCP/Plugin 扩展，再到客观证据核验与多包工程化，Coding Agent 并没有什么神秘的黑魔法——核心循环几十行就写得完，真正决定它能不能放心交给你改代码的，全是那些守在边缘的状态、权限和恢复细节。
-
----
-
-[第 7 章 · MCP 外部工具与 Plugin 钩子](/posts/coding-agent/ch-07/) · [返回系列目录](/posts/coding-agent/)
+- [← 上一章（7/8）：MCP 与 Plugin 开放扩展](/posts/coding-agent/ch-07/)
+- [返回系列总览](/posts/coding-agent/)
+{: .chapter-nav }

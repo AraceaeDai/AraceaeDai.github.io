@@ -2,8 +2,8 @@ theme: jekyll-theme-chirpy
 lang: zh-CN
 timezone: Asia/Shanghai
 title: AraceaeDai 的笔记
-tagline: 开发笔记与日常随笔
-description: 记录做项目时遇到的问题、尝试和结果。
+tagline: 架构设计、系统拆解与开发笔记
+description: 记录 AI Agent 与软件系统的架构设计、核心机制拆解和工程实践。
 url: https://araceaedai.github.io
 baseurl: ""
 github:
@@ -14,7 +14,7 @@ social:
     - https://github.com/AraceaeDai
 avatar: /assets/img/monogram.svg
 toc: true
-paginate: 10
+paginate: 15
 future: true
 pwa:
   enabled: false
