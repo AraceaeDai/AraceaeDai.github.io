@@ -12,7 +12,270 @@
 {%- endif -%}
 ';
 
-/* append your custom style below */
-html:not([data-mode=dark]) { --link-color: #216855; --sidebar-active-color: #216855; }
-html[data-mode=dark] { --link-color: #8dd5b4; --sidebar-active-color: #8dd5b4; }
-@media(prefers-color-scheme: dark) { html:not([data-mode=light]) { --link-color: #8dd5b4; --sidebar-active-color: #8dd5b4; } }
+/* Custom theme tokens & editorial typography for technical architecture series */
+html:not([data-mode='dark']) {
+  --link-color: #1d6b57;
+  --sidebar-active-color: #1d6b57;
+  --ag-accent: #1d6b57;
+  --ag-accent-soft: rgba(29, 107, 87, 0.065);
+  --ag-accent-border: rgba(29, 107, 87, 0.24);
+  --ag-surface: #f7faf9;
+  --ag-surface-alt: #eef4f1;
+  --ag-border: #dbe5e1;
+  --ag-muted: #586964;
+}
+
+html[data-mode='dark'] {
+  --link-color: #7fd6b2;
+  --sidebar-active-color: #7fd6b2;
+  --ag-accent: #68c9a1;
+  --ag-accent-soft: rgba(127, 214, 178, 0.085);
+  --ag-accent-border: rgba(127, 214, 178, 0.26);
+  --ag-surface: #1b2225;
+  --ag-surface-alt: #222b2f;
+  --ag-border: #2f3c41;
+  --ag-muted: #9eb0aa;
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-mode='light']) {
+    --link-color: #7fd6b2;
+    --sidebar-active-color: #7fd6b2;
+    --ag-accent: #68c9a1;
+    --ag-accent-soft: rgba(127, 214, 178, 0.085);
+    --ag-accent-border: rgba(127, 214, 178, 0.26);
+    --ag-surface: #1b2225;
+    --ag-surface-alt: #222b2f;
+    --ag-border: #2f3c41;
+    --ag-muted: #9eb0aa;
+  }
+}
+
+/* Homepage post cards */
+#post-list .card-wrapper {
+  border: 1px solid var(--ag-border);
+  border-radius: 12px;
+  margin-bottom: 1.1rem;
+  transition: border-color 0.18s ease, transform 0.18s ease;
+}
+
+#post-list .card-wrapper:hover {
+  border-color: var(--ag-accent-border);
+}
+
+#post-list .card-wrapper .card-body .card-title {
+  font-size: 1.18rem;
+  font-weight: 650;
+  line-height: 1.45;
+  margin-bottom: 0.45rem;
+}
+
+#post-list .card-wrapper .card-body .card-text.content p {
+  -webkit-line-clamp: 3;
+  line-height: 1.7;
+  font-size: 0.96rem;
+}
+
+/* Post body typography */
+article .content {
+  font-size: 1.02rem;
+  line-height: 1.82;
+  letter-spacing: 0.01em;
+}
+
+article .content > p {
+  margin-bottom: 1.12rem;
+}
+
+article .content > h2 {
+  margin-top: 2.55rem;
+  margin-bottom: 1.05rem;
+  padding: 0.12rem 0 0.42rem 0.78rem;
+  border-left: 4px solid var(--ag-accent);
+  border-bottom: 1px solid var(--ag-border);
+  font-size: 1.35rem;
+  font-weight: 700;
+  line-height: 1.42;
+}
+
+article .content > h3 {
+  margin-top: 1.8rem;
+  margin-bottom: 0.72rem;
+  font-size: 1.13rem;
+  font-weight: 650;
+  line-height: 1.45;
+}
+
+/* Top series navigation bar */
+article .content p.series-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.65rem;
+  padding: 0.6rem 0.95rem;
+  margin: 0 0 1.15rem;
+  background: var(--ag-surface);
+  border: 1px solid var(--ag-border);
+  border-radius: 10px;
+  font-size: 0.89rem;
+  color: var(--ag-muted);
+}
+
+/* Upfront Chapter Guide card ("本章导读") */
+article .content blockquote.chapter-guide {
+  font-style: normal;
+  color: inherit;
+  background: linear-gradient(135deg, var(--ag-accent-soft), var(--ag-surface));
+  border: 1px solid var(--ag-accent-border);
+  border-left: 4px solid var(--ag-accent);
+  border-radius: 12px;
+  padding: 1rem 1.25rem;
+  margin: 0 0 1.85rem;
+}
+
+article .content blockquote.chapter-guide > p:first-child {
+  margin-bottom: 0.5rem;
+  font-size: 0.98rem;
+  color: var(--ag-accent);
+}
+
+article .content blockquote.chapter-guide ul {
+  margin: 0.35rem 0 0;
+  padding-left: 1.18rem;
+}
+
+article .content blockquote.chapter-guide li {
+  margin-bottom: 0.32rem;
+  line-height: 1.65;
+  font-size: 0.95rem;
+}
+
+article .content blockquote.chapter-guide li:last-child {
+  margin-bottom: 0;
+}
+
+/* Design Philosophy takeaway box ("核心设计思想") */
+article .content blockquote.thought-box {
+  font-style: normal;
+  color: inherit;
+  background: var(--ag-surface);
+  border: 1px solid var(--ag-border);
+  border-top: 3px solid var(--ag-accent);
+  border-radius: 12px;
+  padding: 1.05rem 1.25rem;
+  margin: 1.45rem 0 1.7rem;
+}
+
+article .content blockquote.thought-box > p:first-child {
+  margin-bottom: 0.55rem;
+  font-weight: 650;
+}
+
+article .content blockquote.thought-box ul,
+article .content blockquote.thought-box ol {
+  margin: 0.35rem 0 0;
+  padding-left: 1.25rem;
+}
+
+article .content blockquote.thought-box li {
+  margin-bottom: 0.42rem;
+  line-height: 1.68;
+}
+
+/* Mermaid architecture diagram container & figure captions */
+article .content .mermaid {
+  background: var(--ag-surface);
+  border: 1px solid var(--ag-border);
+  border-radius: 12px;
+  padding: 1.2rem 0.95rem;
+  margin: 1.3rem 0 0.45rem;
+  overflow-x: auto;
+  text-align: center;
+}
+
+article .content p.fig-caption,
+article .content .mermaid + p > em:only-child {
+  display: block;
+  text-align: center;
+  font-style: normal;
+  font-size: 0.87rem;
+  color: var(--ag-muted);
+  margin-top: 0.2rem;
+  margin-bottom: 1.45rem;
+}
+
+/* Tables */
+article .content .table-wrapper {
+  margin: 1.2rem 0 1.6rem;
+  border: 1px solid var(--ag-border);
+  border-radius: 10px;
+  overflow-x: auto;
+}
+
+article .content .table-wrapper > table {
+  width: 100%;
+  margin-bottom: 0;
+  font-size: 0.94rem;
+}
+
+article .content table thead th {
+  background: var(--ag-surface-alt);
+  font-weight: 650;
+  padding: 0.68rem 0.9rem;
+  border-bottom: 1px solid var(--ag-border);
+  white-space: nowrap;
+}
+
+article .content table tbody td {
+  padding: 0.62rem 0.9rem;
+  border-bottom: 1px solid var(--ag-border);
+  vertical-align: top;
+  line-height: 1.64;
+}
+
+article .content table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* Code blocks polish */
+article .content div.highlighter-rouge,
+article .content div.language-plaintext.highlighter-rouge {
+  border: 1px solid var(--ag-border);
+  border-radius: 10px;
+  margin-bottom: 1.35rem;
+}
+
+/* Bottom chapter prev/overview/next navigation cards */
+article .content ul.chapter-nav {
+  list-style: none;
+  padding-left: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 2.2rem 0 0.6rem;
+}
+
+article .content ul.chapter-nav > li {
+  flex: 1 1 200px;
+  margin: 0;
+}
+
+article .content ul.chapter-nav > li > a {
+  display: block;
+  height: 100%;
+  padding: 0.78rem 1rem;
+  text-align: center;
+  font-size: 0.93rem;
+  font-weight: 550;
+  background: var(--ag-surface);
+  border: 1px solid var(--ag-border);
+  border-radius: 10px;
+  text-decoration: none;
+  border-bottom: 1px solid var(--ag-border);
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+article .content ul.chapter-nav > li > a:hover {
+  border-color: var(--ag-accent);
+  background: var(--ag-accent-soft);
+}

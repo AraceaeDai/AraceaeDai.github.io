@@ -1,41 +1,75 @@
 ---
 layout: post
-title: "从零写一个 Coding Agent（1/8）· 先跑通一个终端多轮聊天程序"
-description: "从零写 Go Coding Agent 的第 1 步：先把终端 REPL、大模型 HTTP 调用和多轮历史管理跑通，不提前塞工具概念，讲清超时、安全脱敏、延迟提交 q 与离线测试。"
+title: "从零写一个 Coding Agent（1/8）· 对话基座：终端交互、模型适配与事务化历史"
+date: 2026-12-04 18:00:00 +0800
+categories: [Coding Agent]
+tags: [go, coding-agent, architecture, repl]
+description: "构建 Coding Agent 的三层基础底座：通过 I/O 抽象与函数式模型接口隔离外部依赖，用草稿切片延迟提交保证多轮历史事务一致性，并建立双路径终端信号取消模型。"
 mermaid: true
+render_with_liquid: false
 permalink: /posts/coding-agent/ch-01/
 ---
 
-[从零写一个 Coding Agent](/posts/coding-agent/) · 第 1 章，共 8 章 · [动手验证](#run-example)
+[← 返回系列总览](/posts/coding-agent/) · 第 1 / 8 章 · [架构分层](#architecture) · [模型适配](#model) · [事务化历史](#history) · [思想小结](#summary) · [动手验证](#run-example)
+{: .series-bar }
 
-## 为什么想自己写一个 Coding Agent
+> **本章导读**
+>
+> - **架构位置**：全系统的交互入口与模型通信底座（对应五层架构中的**交互控制层**、**模型适配层**与最简**状态内核**）。
+> - **解决的问题**：在不引入工具调用复杂度的前提下，先用约 130 行 Go 代码跑通可中断、多轮记忆不脏、且能 100% 离线单测的终端对话骨架。
+> - **核心设计思想**：外部依赖接口化（`io.Reader` / `io.Writer` 与函数式 `Model`）；无状态服务之上的**草稿延迟提交（事务化历史）**；空闲期与请求期分离的**双路径信号取消**。
+> - **源码落点**：`cmd/eagent/main.go`、`cli.go`、`agent.go`、`model.go`（教学提交 [`a77b82f43ab6`](https://github.com/AraceaeDai/e-agent/tree/a77b82f43ab699648e4fc1bc5e523e1350fea202/go)）。
+{: .chapter-guide }
 
-平时在终端里用 Claude Code 这类工具时，经常会看到这样一幕：你只敲了一句“帮我修好这个失败的测试”，它就自己跑起 `go test`，盯着报错打开 `add.go`，发现有人把 `a + b` 写成了 `a - b`，问你一句要不要改；你回了个 `y`，它改完文件、再重跑一遍测试，最后告诉你测试过了。
+## 为什么要先立住纯对话基座
+{:#architecture}
 
-看着像屏幕对面坐着一个工程师在帮你敲键盘。但想真正弄懂它背后的设计思想，光看概念文章或者只当用户去用，很多地方始终隔着一层纱。最扎实的学法，还是自己动手从零写一个。
+不管一个 Coding Agent 后续接入多少文件工具、审批策略、上下文压缩或外部 MCP 服务，它最底层始终绕不开三件基础职责：接收终端输入与中断信号、维护跨轮次的对话上下文、以及跨越不可靠网络与大模型推理服务通信。
 
-这个 8 章系列，就是我用 Go 从零实现 [e-agent](https://github.com/AraceaeDai/e-agent) 的学习笔记。代码仓库记录了每一行改动，这里的文章则把写代码时的思考过程留下来：每一层为什么要这样设计、哪些看似不起眼的边界不拦住就会出事故、怎么不花一分钱 API 费把逻辑测稳。整套代码严格按依赖一层层往上搭，每章只用前面已经写出来的东西，文末附对应的 Git 提交，你可以边看边切出代码跑一跑。
-
-## 这一章要做什么，为什么要先做它
-{:#goal}
-
-第 1 章完全不碰工具，也不讲 Agent Loop。我们的目标很单纯：**先用大约 130 行 Go 代码，跑通一个真正能连上大模型、支持多轮上下文、能用 `Ctrl+C` 随时打断、还能离线写单元测试的终端聊天程序。**
-
-为什么要从这里起步？因为不管后面的 Coding Agent 加上多少工具、审批、压缩或插件，它最底层始终要解决三件基本事：
-
-1. **怎么从终端读输入、优雅退出和响应 `Ctrl+C`**（交互外壳 `cli.go`）。
-2. **怎么把请求发给大模型 HTTP 接口，并安全地拿回一条干净的回答**（模型适配 `model.go`）。
-3. **怎么记住之前聊过什么，同时保证某一次网络失败不会把历史记录弄脏**（会话核心 `agent.go`）。
+观察 Claude Code 的真实终端界面，即使交互层演进为全屏 TUI，底层的骨架依然由提示符循环、本地斜杠命令路由（如 `/help`、`/compact`、`/exit`）与运行期中断控制构成：
 
 ![Claude Code 终端 REPL 界面](/assets/img/coding-agent/claude-code-repl.png)
-*图 1：Claude Code 的终端界面（截取自 [anthropics/claude-code](https://github.com/anthropics/claude-code) README）。即便产品形态做成了全屏 TUI，最基础的交互依然是底部提示符、本地斜杠命令（如 `/ide`、`/help`、`/exit`）和运行中随时打断。*
+*图 1：Claude Code 终端界面（截取自 [anthropics/claude-code](https://github.com/anthropics/claude-code) README）。剥去流式渲染与折叠面板，底层核心依然是本地命令与模型任务的双路分派循环。*
+{: .fig-caption }
 
-先把这三块地基打牢，下一章我们再给这个会聊天的程序装上“手”（工具和审批），第 3 章再把它们串成真正的 Agent Loop。
+如果在第一天就把终端信号、网络请求和工具执行揉进同一个函数，一旦出现状态错乱，很难判断问题出在网络层、会话层还是终端层。因此第 1 章刻意不碰工具，先把底座清晰地拆成**单向依赖的三层结构**，并在两个外部边界留出可替换接口：
 
-## 第一块：用 65 行 Go 接通大模型 HTTP 接口
+```mermaid
+flowchart TB
+    subgraph IO["1. 交互控制层（cli.go）"]
+        IN["抽象输入输出 io.Reader / io.Writer<br/>生产注入 Stdin/Stdout · 测试注入内存 Buffer"]
+        ROUTE["REPL 循环与输入分派<br/>空行忽略 / 本地斜杠命令 / 普通任务"]
+        SIG["双路径信号管理<br/>空闲期 sig 通道 · 请求期 NotifyContext"]
+        IN --> ROUTE
+        SIG -.->|"取消传播"| ROUTE
+    end
+
+    subgraph CORE["2. 会话状态层（agent.go）"]
+        HIST["正式账本 a.History"]
+        DRAFT["候选草稿 q = History + user<br/>收到合法回复后才原子提交"]
+        DRAFT -->|"成功回包"| HIST
+    end
+
+    subgraph LLM["3. 模型适配层（model.go）"]
+        FUNC["函数类型抽象 type Model func(ctx, Request) (Message, error)"]
+        ONLINE["Online HTTP 适配器<br/>90s 超时 · 禁重定向 · 校验与密钥脱敏"]
+        MOCK["测试固定替身<br/>零网络开销模拟超时与异常回包"]
+        FUNC --> ONLINE
+        FUNC --> MOCK
+    end
+
+    ROUTE -->|"普通任务 Ask(ctx, s)"| DRAFT
+    DRAFT -->|"标准 Request"| FUNC
+```
+
+*图 2：第 1 章对话基座的三层解耦架构与离线测试注入边界*
+
+这三层各司其职：`cli.go` 只认文本流和信号，不关心大模型协议；`agent.go` 只维护消息账本的一致性，不关心底层走 HTTP 还是内存函数；`model.go` 把所有网络超时、状态码与 JSON 拆包细节封死在适配层内部。
+
+## 模型适配层：用函数类型隔离外部协议与不确定性
 {:#model}
 
-环境要求 Go 1.25.4 或更高版本（与仓库 `go/go.mod` 一致）。我们先看模型调用层 [go/model.go](https://github.com/AraceaeDai/e-agent/blob/a77b82f43ab699648e4fc1bc5e523e1350fea202/go/model.go)（提交 `a77b82f43ab6`）：
+环境要求 **Go 1.25.4 或更高版本**。先看最底层的模型适配实现 [`go/model.go`](https://github.com/AraceaeDai/e-agent/blob/a77b82f43ab699648e4fc1bc5e523e1350fea202/go/model.go)：
 
 ~~~go
 package agent
@@ -109,17 +143,16 @@ func Online(ctx context.Context, q Request) (Message, error) {
 }
 ~~~
 
-这段代码不长，但刻意绕开了写 HTTP 客户端时最容易栽跟头的 4 个坑：
+这段 65 行代码体现了适配层的三条边界设计思想：
 
-- **把 `Model` 抽象成函数签名 `func(context.Context, Request) (Message, error)`**：这样上层完全不关心底层是连 OpenAI、本地 Ollama，还是单元测试里写死的假函数。
-- **禁止自动跟随重定向（`CheckRedirect` 返回 `http.ErrUseLastResponse`）**：如果有人把 `OPENAI_BASE_URL` 配成了一个会 302 跳转的地址，默认 `http.Client` 跟着跳过去，很容易把带 `Authorization: Bearer ...` 头的请求意外发到别处；直接拒绝重定向，当非 200 状态码报错最安全。
-- **区分用户取消与连接失败，且给单次请求加 90 秒超时**：`http.NewRequestWithContext` 把外层 `Ctrl+C` 的取消信号和 90 秒超时绑在一起；出错时优先看 `ctx.Err()`，让调用方知道这次是因为取消/超时停的，而不是笼统报连接失败。
-- **校验回包内容并对密钥脱敏**：就算 HTTP 返回了 `200`，`choices` 依然可能是空的，或者模型回了纯空白字符，甚至因为某些代理错误把原样请求里的 `key` 回显了出来。最后两行把非 `assistant`、空文本拦在外面，再把正文里可能出现的 `key` 替换成 `[redacted]`。
+1. **用一等函数替代重型接口**：`type Model func(context.Context, Request) (Message, error)` 把模型抽象到最简本质——输入上下文与消息列表，输出一条回复或错误。生产环境挂载 `Online`，离线测试只需传入一个十行匿名函数，无需定义繁琐的 Mock 结构体。
+2. **严控凭据边界与错误归因**：`CheckRedirect` 显式禁止跟随 HTTP 重定向，防止网关配置错误时将带有 `Authorization` 头的请求转发至第三方域名；请求失败时优先透出 `ctx.Err()`，其余统一收敛为干净的错误提示，避免底层网络库在报错字符串中意外回显请求头或凭据。
+3. **区分“传输成功”与“语义有效”**：网关返回 HTTP `200` 并不代表拿到了可用回答（可能返回空 `choices`、纯空白内容，或异常代理原样回显了密钥）。适配层在出口处统一拦截空消息并对 `key` 做 `[redacted]` 脱敏，保证交给上层状态机的一定是干净合法的 `assistant` 消息。
 
-## 第二块：18 行实现多轮对话，以及为什么先拷贝 `q`
+## 会话状态层：无状态协议之上的“事务化历史提交”
 {:#history}
 
-模型服务端本身是不记账的（无状态），想让它记得你上一句说过什么，每次请求都必须把之前的对话历史整段带过去。这一层的实现在 [go/agent.go](https://github.com/AraceaeDai/e-agent/blob/a77b82f43ab699648e4fc1bc5e523e1350fea202/go/agent.go)，只有 18 行：
+大模型 HTTP 接口本身不保存会话状态，多轮记忆完全依赖客户端在每次请求时携带完整上下文。这一层在 [`go/agent.go`](https://github.com/AraceaeDai/e-agent/blob/a77b82f43ab699648e4fc1bc5e523e1350fea202/go/agent.go) 中只有 18 行：
 
 ~~~go
 package agent
@@ -146,36 +179,29 @@ func (a *Agent) Ask(ctx context.Context, s string) string {
 }
 ~~~
 
-看到 `Ask` 第一行，很多人会纳闷：直接 `a.History = append(a.History, userMsg)` 发给模型不就完了吗，干嘛多此一举先拷个临时切片 `q`？
+这里最核心的架构决定，是**不直接向 `a.History` 追加用户提问，而是先在独立内存切片 `q` 上构造候选上下文**：
 
-举个很具体的例子。假设前两轮对话很顺利，此时 `a.History` 里干干净净，一问一答：
+```mermaid
+flowchart LR
+    H0["初始正式账本<br/>History = [U1, A1]"] --> COPY["深拷贝构造候选草稿<br/>q = [U1, A1, U2]"]
+    COPY --> REQ["调用 a.Model(ctx, q)"]
+    REQ -->|"收到合法回复 A2"| COMMIT["事务提交<br/>History = [U1, A1, U2, A2]"]
+    REQ -->|"网络超时 / 用户 Ctrl+C / 空回复"| ABORT["丢弃草稿 q<br/>History 仍保持 [U1, A1]"]
+```
 
-~~~text
-[1] user:      把 add.go 里的减法改成加法
-[2] assistant: 可以，把 return a - b 改成 return a + b 就行。
-~~~
+*图 3：多轮对话历史的草稿延迟提交（Transactional History）机制*
 
-接着你随手敲了一句“顺便把测试文件也删了吧”，刚敲完回车，要么网络超时报错，要么你突然反悔赶紧按了 `Ctrl+C` 取消。
+为什么必须把一问一答当作不可拆分的原子事务？设想用户输入了一句带破坏性的指令（例如“顺便把测试文件也删了”），随后立刻按下 `Ctrl+C` 取消，或者恰好遇到网络超时。如果在请求发出前就把这句话写进了 `a.History`：
 
-如果程序在发请求之前就把你这句话写进了 `a.History`，账本里就会留下一条没人回复、也没生效的“幽灵提问”。几秒钟后你打消了删文件的念头，正常发一句“帮我写一条边界测试”，程序把历史一打包发给模型，模型看到的上下文就变成了这样：
+- **协议层面**：下一轮用户正常提问时，账本中会出现连续两条没有 `assistant` 隔开的 `user` 消息，违反许多模型服务商严格交替的对话格式校验。
+- **语义安全层面**：那条已被取消的“幽灵指令”会一直残留在后续请求的历史里。等下一章接入文件修改工具后，模型读到残留上下文，极易误以为用户依然希望执行那次已被取消的操作。
 
-~~~text
-[1] user:      把 add.go 里的减法改成加法
-[2] assistant: 可以，把 return a - b 改成 return a + b 就行。
-[3] user:      顺便把测试文件也删了吧   <-- 上次失败/取消留下的幽灵提问
-[4] user:      帮我写一条边界测试
-~~~
+先在全新底层数组的草稿 `q` 上试探，拿到合法回包后再通过 `a.History = append(q, m)` 一次性落账，任何中途异常都自动等效于无副作用回滚。这套“草稿先行、原子切换”的模式，后面还会复用于会话新建、上下文压缩与插件注册。
 
-这下麻烦就来了：一方面，连续两条 `user` 消息没有 `assistant` 隔开，很多模型接口会直接拒收报错；更要命的是，等后面章节给 Agent 配上删改文件的工具后，模型看到第 3 条还躺在上下文里，真有可能以为你依然想删测试文件。
-
-所以 `Ask` 的思路很像数据库事务——**没收到合法回包前，绝不改正式账本**。发请求时先把历史抄到草稿 `q` 上，加上当前问题去问模型；等 `a.Model` 正常返回，才在 `a.History = append(q, m)` 这一行把这一问一答一起落账。中途超时、报错或者取消，草稿直接扔掉，`a.History` 原封不动，就像刚才什么都没发生过。
-
-至于代码里写成 `append(append([]Message{}, a.History...), ...)` 而不是 `append(a.History, ...)`，只是 Go 切片的一点防呆习惯：强制分配一块新内存来放 `q`，避免 `q` 和 `a.History` 共享同一块底层数组，防止后续修改草稿时把原历史带脏。
-
-## 第三块：50 行终端 REPL 外壳与 3 个容易踩的坑
+## 交互控制层：I/O 抽象与双路径信号取消
 {:#repl}
 
-有了能多轮聊天的 `Agent`，外面再包一层终端循环 [go/cli.go](https://github.com/AraceaeDai/e-agent/blob/a77b82f43ab699648e4fc1bc5e523e1350fea202/go/cli.go) 和 8 行启动入口 [go/cmd/eagent/main.go](https://github.com/AraceaeDai/e-agent/blob/a77b82f43ab699648e4fc1bc5e523e1350fea202/go/cmd/eagent/main.go)（`func main() { agent.Run(os.Stdin, os.Stdout) }`），程序就能在终端里跑起来了：
+最外层的 [`go/cli.go`](https://github.com/AraceaeDai/e-agent/blob/a77b82f43ab699648e4fc1bc5e523e1350fea202/go/cli.go) 与 8 行启动入口 [`cmd/eagent/main.go`](https://github.com/AraceaeDai/e-agent/blob/a77b82f43ab699648e4fc1bc5e523e1350fea202/go/cmd/eagent/main.go) 负责把 `Agent` 暴露到终端：
 
 ~~~go
 func Run(in io.Reader, out io.Writer) {
@@ -221,69 +247,45 @@ func Run(in io.Reader, out io.Writer) {
 }
 ~~~
 
-注意 `Run` 的参数接收的是抽象的 `io.Reader` 和 `io.Writer`，不写死 `os.Stdin`/`os.Stdout`，这样写测试时直接塞一个 `strings.NewReader` 和 `bytes.Buffer` 就能把整个死循环跑完。
+交互层围绕**确定性控制流**做了两项关键设计：
 
-另外，写这段循环时有三个贴着 Go 标准库和终端行为的坑，不留意很容易中招：
-
-1. **`bufio.NewReader(in)` 必须写在 `for` 外面**。如果你把它放进循环体内，自己在终端里敲一行等一行，测五六轮全正常；可一旦用管道一次喂两行（`printf 'one\ntwo\n' | go run ./cmd/eagent`），第二行就莫名消失了。因为管道把 8 个字节一次送进来，第一次读取时 `bufio.Reader` 会把整段全预读进内部缓冲、只返回 `"one\n"`；下一轮重建读取器时，旧缓冲里剩下的 `"two\n"` 就跟着扔掉了。同时这里刻意避开了 `bufio.Scanner`，因为 `Scanner` 默认单行上限只有 `64 KiB`，粘贴大段编译报错时很容易直接报错中断。
-2. **`if e != nil` 要放在 `switch` 后面**。Go 的 `ReadString('\n')` 读到末尾没有换行符的最后一行时，会同时把文本和 `io.EOF` 一起返回。如果习惯性紧跟着 `ReadString` 写 `if e != nil { return }`，最后一行就会被吞掉。同样，`case s == "":` 里绝不能写 `continue`（否则空文件返回 `("", io.EOF)` 时会绕过末尾的错误判断，无限打印 `> ` 占满 CPU），`case s == "/exit":` 也得写 `return` 而不是 `break`（无标签 `break` 只跳出内层 `switch`）。
-3. **`Ctrl+C` 的两种时机与资源释放**。在空闲等输入时按 `Ctrl+C`，信号进入容量为 1 的 `sig` 通道；在等大模型回复时按 `Ctrl+C`，则通过 `signal.NotifyContext` 取消传入 `a.Ask` 的 `ctx`，让 HTTP 请求立刻中断。每轮调用完必须马上执行 `cancel()` 并排空 `sig`（千万别在长循环里写 `defer cancel()`，否则信号监听会一直累积到程序退出），防止这次的中断信号串到下一轮。
+1. **输入分派前置，读结束判断后置**：在循环外持有单一 `bufio.Reader` 承接缓冲流，把所有输入严格分为四路（空行忽略、已知斜杠命令本地执行、未知斜杠命令原地报错不发往模型、普通文本进入 `a.Ask`），处理完当前行文本后再统一响应 `io.EOF`，保证管道输入中无末尾换行的最后一条指令也能被完整消费。
+2. **按生命周期隔离信号作用域**：用户在终端按下 `Ctrl+C` 时，不应该直接杀掉整个 Agent 进程，而只应取消“当前正在做的事”。代码区分了两种时刻的信号路径：
 
 ```mermaid
 sequenceDiagram
     actor User as 用户键盘
-    participant OS as 终端 / OS
-    participant Loop as Run 主循环
-    participant Ask as a.Ask(ctx, s)
+    participant OS as 操作系统信号
+    participant REPL as cli.go :: Run
+    participant Agent as agent.go :: Ask
 
-    Note over User,Ask: 空闲等待时按 Ctrl+C
-    Loop->>OS: 阻塞在 r.ReadString
+    Note over User,Agent: 路径 A：空闲等待输入时按 Ctrl+C
+    REPL->>OS: 阻塞等待 r.ReadString('\n')
     User->>OS: 按下 Ctrl+C
-    OS-->>Loop: 投递 os.Interrupt 到 sig
-    Note over Loop: ReadString 返回后<br/>select <-sig 打印 cancelled
+    OS-->>REPL: 投递信号至容量为 1 的 sig 通道
+    Note over REPL: ReadString 返回后消费 <-sig<br/>打印 cancelled，进入下一轮提示符
 
-    Note over User,Ask: 等待模型回复时按 Ctrl+C
-    Loop->>Ask: 创建 signal.NotifyContext 调用 Ask
+    Note over User,Agent: 路径 B：模型请求执行期按 Ctrl+C
+    REPL->>Agent: 创建单轮 signal.NotifyContext 传入 Ask(ctx, s)
     User->>OS: 按下 Ctrl+C
-    OS-->>Ask: 关闭 ctx.Done()，中断 HTTP 请求
-    Ask-->>Loop: 返回 context canceled（History 不变）
-    Loop->>Loop: 立刻 cancel() 并排空 sig
+    OS-->>Agent: 触发 ctx.Done()，立即中断底层 HTTP 请求
+    Agent-->>REPL: 返回 context canceled（草稿丢弃，History 不变）
+    REPL->>REPL: 立即调用 cancel() 释放监听并排空 sig，防串扰下一轮
 ```
 
-*图 2：空闲期与请求期两种 `Ctrl+C` 中断路径。*
+*图 4：空闲期与请求期分离的双路径 `Ctrl+C` 信号取消时序*
 
-## 不花 API 费，怎么把这三层都测稳
-{:#test}
+## 本章核心设计思想小结
+{:#summary}
 
-把 `Model` 抽象成函数、把 `Run` 抽象成 `io.Reader`/`io.Writer` 之后，这三块代码全部可以在完全离线的情况下做自动化测试。
+> **设计思想沉淀**
+>
+> - **边界抽象优先于功能堆叠**：将终端流抽象为 `io.Reader` / `io.Writer`，将大模型抽象为纯函数签名 `Model`。两个外部不确定源被隔离后，核心会话逻辑无需启动真实终端、也无需消耗任何 API 额度即可做确定性验证。
+> - **客户端状态必须具备事务语义**：在无状态的推理 API 之上维护多轮记忆时，把“用户提问 + 模型有效响应”视为最小提交单元。用草稿切片隔离在途请求，从根源上消除半截失败请求对后续上下文的污染。
+> - **中断只取消当前任务，不摧毁宿主会话**：通过单轮作用域的 `context.Context` 将键盘中断转化为可预期的取消错误，与事务化历史配合实现“随时打断、状态归零”。
+{: .thought-box }
 
-测试 HTTP 协议解析（[go/day02_test.go](https://github.com/AraceaeDai/e-agent/blob/a77b82f43ab699648e4fc1bc5e523e1350fea202/go/day02_test.go)）时，临时替换 `http.DefaultTransport`，不用真正发外网请求就能验证 JSON 拆包和错误分支：
-
-~~~go
-type transport func(*http.Request) (*http.Response, error)
-
-func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func TestHTTP(t *testing.T) {
-	t.Setenv("OPENAI_API_KEY", "secret")
-	t.Setenv("OPENAI_MODEL", "demo")
-	old := http.DefaultTransport
-	defer func() { http.DefaultTransport = old }()
-	http.DefaultTransport = transport(func(r *http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: 200,
-			Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`)),
-			Header:     http.Header{},
-		}, nil
-	})
-	m, e := Online(context.Background(), Request{})
-	if e != nil || m.Text != "ok" {
-		t.Fatal(m, e)
-	}
-}
-~~~
-
-测试多轮历史的“延迟提交”规则（[go/day03_test.go](https://github.com/AraceaeDai/e-agent/blob/a77b82f43ab699648e4fc1bc5e523e1350fea202/go/day03_test.go)）就更简单了：连发三次提问 `first`、`fail`、`again`，中间让 `fail` 返回 `context.Canceled`，最后断言 `a.History` 里只留下成功的 4 条消息（两问两答），失败那次不留痕迹：
+仓库中的 [`day02_test.go`](https://github.com/AraceaeDai/e-agent/blob/a77b82f43ab699648e4fc1bc5e523e1350fea202/go/day02_test.go) 与 [`day03_test.go`](https://github.com/AraceaeDai/e-agent/blob/a77b82f43ab699648e4fc1bc5e523e1350fea202/go/day03_test.go) 正是利用这两处抽象边界完成离线验证的——前者替换 HTTP `RoundTripper` 验证状态码与 JSON 拆包，后者用 `first`、`fail`（模拟取消）、`again` 三轮连续调用断言 `len(a.History) == 4`，直接证明失败轮次不留任何痕迹：
 
 ~~~go
 func TestRetry(t *testing.T) {
@@ -306,10 +308,10 @@ func TestRetry(t *testing.T) {
 }
 ~~~
 
-## 动手跑一遍
+## 动手验证
 {:#run-example}
 
-在 [e-agent 仓库](https://github.com/AraceaeDai/e-agent)根目录切出本章对应的提交（使用独立 worktree，不影响当前分支），先跑离线测试：
+在 [e-agent 仓库](https://github.com/AraceaeDai/e-agent)根目录检出本章对应的单包教学提交，运行离线测试套件：
 
 ~~~sh
 git worktree add --detach ../e-agent-ch01 a77b82f43ab6
@@ -317,7 +319,7 @@ cd ../e-agent-ch01/go
 go test -count=1 -v .
 ~~~
 
-如果你手头有 OpenAI 兼容接口的 Key，配好环境变量就能直接启动多轮对话（注意根目录 `go/` 是库包 `agent`，要跑 `./cmd/eagent` 而不是 `.`）：
+如需连接真实 OpenAI 兼容接口体验终端多轮对话，配置环境变量后启动 `./cmd/eagent` 即可：
 
 ~~~sh
 export OPENAI_API_KEY="your-key"
@@ -325,12 +327,8 @@ export OPENAI_MODEL="gpt-4o-mini"
 go run ./cmd/eagent
 ~~~
 
-[查看本章完整源码（`a77b82f43ab6`）](https://github.com/AraceaeDai/e-agent/tree/a77b82f43ab699648e4fc1bc5e523e1350fea202/go) · [最新工程版 OpenAI 适配（含 SSE 流式）](https://github.com/AraceaeDai/e-agent/tree/main/go/providers/openai)
+[查看本章完整源码（`a77b82f43ab6`）](https://github.com/AraceaeDai/e-agent/tree/a77b82f43ab699648e4fc1bc5e523e1350fea202/go) · [对照主分支工程版 OpenAI 适配层](https://github.com/AraceaeDai/e-agent/tree/main/go/providers/openai)
 
-> 对应渐进提交：REPL 外壳 [`c421b6e0e5f5`](https://github.com/AraceaeDai/e-agent/commit/c421b6e0e5f5aa3c1ef5e5ce814dfdbfe11f3308)、单轮模型接入 [`5fdae66addd7`](https://github.com/AraceaeDai/e-agent/commit/5fdae66addd70c036d1dc3af6714b299f7d9e140)、多轮对话 [`a77b82f43ab6`](https://github.com/AraceaeDai/e-agent/commit/a77b82f43ab699648e4fc1bc5e523e1350fea202)。
-
-现在我们手里已经有了一个干净的终端多轮聊天程序。但它还只是个“只能动嘴不能动手”的顾问：问它项目里哪个测试挂了，它看不见你的硬盘，也没法替你跑 `go test`。下一章，我们就给它装上手——设计工具注册表、参数校验、人工审批门控，以及安全的文件读写和命令执行工具。
-
----
-
-[系列目录](/posts/coding-agent/) · [第 2 章 · 给程序装上手：工具、审批与工作区操作](/posts/coding-agent/ch-02/)
+- [← 返回系列总览](/posts/coding-agent/)
+- [下一章（2/8）：工具与安全边界 →](/posts/coding-agent/ch-02/)
+{: .chapter-nav }

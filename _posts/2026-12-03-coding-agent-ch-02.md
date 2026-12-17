@@ -1,29 +1,89 @@
 ---
 layout: post
-title: "从零写一个 Coding Agent（2/8）· 给程序装上手：工具、审批与工作区操作"
-description: "给终端聊天程序补齐工具执行层：用 Go 实现工具注册表、JSON Schema 参数校验、高风险操作人工审批，以及防越界读取、防覆盖编辑和带超时的命令执行。"
+title: "从零写一个 Coding Agent（2/8）· 工具与安全边界：注册表契约、审批门控与工作区沙箱"
+date: 2026-12-04 17:00:00 +0800
+categories: [Coding Agent]
+tags: [go, coding-agent, architecture, security, sandbox]
+description: "将大模型的工具调用视为不可信输入，构建四层安全执行架构：统一注册表契约、JSON Schema 严格校验、Fail-Closed 人工审批门控，以及基于 os.OpenRoot 与内容哈希乐观锁的工作区沙箱。"
 mermaid: true
+render_with_liquid: false
 permalink: /posts/coding-agent/ch-02/
 ---
 
-[从零写一个 Coding Agent](/posts/coding-agent/) · 第 2 章，共 8 章 · [动手验证](#run-example)
+[← 返回系列总览](/posts/coding-agent/) · 第 2 / 8 章 · [分层架构](#architecture) · [注册表管线](#registry) · [工作区沙箱](#workspace) · [思想小结](#summary) · [动手验证](#run-example)
+{: .series-bar }
 
-## 这一章要做什么，为什么要先做它
-{:#goal}
+> **本章导读**
+>
+> - **架构位置**：位于调度内核与本地操作系统之间的**工具契约与工作区沙箱层**。
+> - **解决的问题**：第 1 章的程序只会对话，无法触碰代码库。在把执行权限开放给大模型之前，如何防止幻觉参数、目录穿越越界、并发覆盖他人修改以及未经授权的危险命令？
+> - **核心设计思想**：模型参数零信任；专用工具优于万能 `bash`；高危操作默认拒绝（Fail-Closed）；用 `os.OpenRoot` 做内核级路径隔离，用 SHA-256 内容哈希做跨审批窗口的乐观并发控制。
+> - **源码落点**：`tools.go`、`workspace.go`（教学提交 [`e19541a95365`](https://github.com/AraceaeDai/e-agent/tree/e19541a953651d93217215c6699dbc769e114675/go)）。
+{: .chapter-guide }
 
-上一章写完的程序已经能和模型多轮聊天了，但它还只能动嘴、不能动手：它看不到你的代码目录，改不了文件，也跑不了 `go test`。
+## 零信任前提下的工具子系统架构
+{:#architecture}
 
-这一章我们还不急着把它接进自动循环，而是先把**工具执行层**独立建好并测稳（对应提交 `e19541a95365`）。具体要做两件事：
+赋予大模型操作本地机器的能力时，最根本的架构前提只有一句话：**模型发来的每一条工具调用，本质上都是不可信的外部输入。**
 
-1. **立规矩（`tools.go`）**：定义工具怎么注册、怎么生成发给模型的参数清单、收到模型传来的 JSON 参数后怎么校验，以及有风险的操作怎么经过人工审批才放行。
-2. **造工具（`workspace.go`）**：实现 Coding Agent 最常用的四个本地工作区工具——`search`、`read_file`、`edit_file` 和 `run_command`。
+模型可能编造不存在的字段、把路径拼成 `../../.ssh/id_rsa`、在多处相同代码片段中模糊替换，甚至在你盯着屏幕思考是否批准的那十秒钟里，目标文件已经被你在 IDE 中顺手改过了。因此，在把工具接入第 3 章的自动循环之前，必须先建立一套独立封闭的**四层防御执行架构**：
 
-之所以先把工具层单独写扎实，是因为**模型传过来的参数永远是不可信的**。模型可能漏传必填字段、把整数传成字符串、把路径拼成 `../../.ssh/id_rsa`，或者在你审批的几秒钟里文件刚好被别人改过了。把这些防线全锁在工具层内部，下一章接入主循环时，循环本身就能保持干净。
+```mermaid
+flowchart TB
+    CALL["模型输出不可信调用<br/>Call(ID, Name, JSON Arguments)"]
 
-## 工具注册表与执行管线：`tools.go`
+    subgraph L1["1. 注册表与契约校验层（tools.go）"]
+        REG["Registry 工具字典<br/>防重名注册 · 字典序稳定导出 Definitions()"]
+        SCHEMA["严格 JSON Schema 校验<br/>必填检查 · 类型匹配 · 禁止多余字段"]
+        REG --> SCHEMA
+    end
+
+    subgraph L2["2. 风险分级与人工门控层（tools.go）"]
+        RISK{"Risk == true ?"}
+        PREV["Preview 变更预览器<br/>生成可读 Diff 替代原始 JSON"]
+        GATE["Approve 人工确认门控<br/>无回调或拒绝一律 Fail-Closed"]
+        RISK -->|"高危写/执行"| PREV --> GATE
+    end
+
+    subgraph L3["3. 内核级沙箱与并发控制层（workspace.go）"]
+        ROOT["os.OpenRoot(dir) 操作系统级目录锁<br/>阻断 ../ 穿越与外部软链接逃逸"]
+        OCC["SHA-256 版本哈希乐观锁 + 唯一匹配<br/>原子临时文件 Sync + Rename 替换"]
+        CLIP["16 KB 输出截断器 clip()<br/>防止超大日志撑爆模型上下文"]
+    end
+
+    subgraph L4["4. 四个正交专用工具（workspace.go）"]
+        T1["search（只读）<br/>跳过隐藏目录与 .env*"]
+        T2["read_file（只读）<br/>行段读取 + 输出内容哈希"]
+        T3["edit_file（高危）<br/>双重哈希复查 + 精确替换"]
+        T4["run_command（高危）<br/>argv 直传禁 Shell + 2m 超时"]
+    end
+
+    CALL --> REG
+    SCHEMA --> RISK
+    RISK -->|"只读低危"| L4
+    GATE -->|"用户批准"| L4
+    L4 --> L3
+```
+
+*图 1：从不可信模型参数到本地文件系统的四层工具安全架构*
+
+### 为什么拆出专用工具，而不只给一个万能 `bash`
+
+初学者写 Agent 时常有一个诱人的想法：只注册一个 `run_command` 跑任意 Shell，让模型自己调 `grep`、`cat` 和 `sed`，代码量岂不是省了一大半？
+
+在工程实践中，把所有操作塞进 `bash` 会同时破坏**安全性、可观测性与上下文经济性**：
+
+| 对比维度 | 只给一个万能 `bash` | 拆分为 `search` / `read_file` / `edit_file` / `run_command` |
+| --- | --- | --- |
+| **风险边界与审批成本** | 读文件（`cat`）和删库走同一个高危入口，要么步步弹窗烦死用户，要么放开白名单埋下注入隐患 | 读写彻底分流：`search` 与 `read_file` 免审批顺畅探查，只有 `edit_file` 与 `run_command` 触发人工门控 |
+| **代码修改可靠性** | 用 `sed` 或多行重定向修改含引号、反斜杠、缩进的源码极易因转义错误损坏文件，且无并发保护 | 直接在内存做精确字符串匹配，强制要求 `version` 哈希一致且唯一命中，杜绝盲改与转义事故 |
+| **人类审批可读性** | 终端只显示一长串夹杂管道与转义符的 Shell 命令，人眼难以迅速判断影响范围 | `edit_file` 通过 `Preview` 直接渲染清晰的 `- 旧代码 / + 新代码` Diff |
+| **防注入与输出保护** | 拼接 `sh -c` 天然暴露于分号、反引号命令注入；`cat` 大文件瞬间打爆窗口 | `run_command` 直接传 `argv` 数组不经 Shell 解释；文件限制 `<= 4 MiB` 且输出统一 `16 KB` 封顶 |
+
+## 工具契约与默认拒绝管线：`tools.go`
 {:#registry}
 
-先看一个工具调用长什么样。当模型想调用本地工具时，它发回来的不是函数指针，而是一段带编号的 JSON——名字是什么、参数字符串长什么样（见 [go/tools.go](https://github.com/AraceaeDai/e-agent/blob/e19541a953651d93217215c6699dbc769e114675/go/tools.go)）：
+先看 [`go/tools.go`](https://github.com/AraceaeDai/e-agent/blob/e19541a953651d93217215c6699dbc769e114675/go/tools.go) 中的核心契约定义与 `Registry.Exec` 管线：
 
 ~~~go
 type Args = map[string]any
@@ -46,28 +106,26 @@ type Tool struct {
 type Registry map[string]Tool
 ~~~
 
-注意 `Tool` 里的两个关键字段：`Risk` 标明这个工具是否会改动外部世界（读文件和搜索是 `false`，改文件和跑命令是 `true`）；`Preview` 则是可选的预览函数——比如 `edit_file` 在问你同不同意之前，会先生成一段带 `- 旧代码 / + 新代码` 的 diff，让你看清到底要改哪一行，而不是盯着一坨转义后的 JSON 猜。
-
-每次收到一条 `Call`，`Registry.Exec` 都严格按同一条五步管线执行，任何一步没过就立刻返回一条带对应 `c.ID` 的错误消息，绝不跳过检查：
+每当收到一条 `Call`，`Registry.Exec` 都严格按五步顺序通关，任何一步被拦截都会返回绑定了原 `c.ID` 的结构化错误消息：
 
 ```mermaid
 flowchart LR
-    C["收到 Call(ID, Name, Arguments)"] --> F{"工具是否存在？"}
-    F -->|"否"| E1["error: unknown tool"]
-    F -->|"是"| V{"ID 非空、JSON 合法<br/>且通过 Schema 校验？"}
-    V -->|"否"| E2["error: invalid arguments"]
-    V -->|"是"| R{"Risk == true ?"}
-    R -->|"是"| P["生成 Preview（如有）<br/>调用 approve 询问用户"]
-    P -->|"拒绝或无回调"| E3["error: denied"]
-    P -->|"同意"| X["检查 ctx.Err() 后<br/>执行 Tool.Run"]
-    R -->|"否"| X
-    X -->|"执行失败"| E4["error: err"]
-    X -->|"成功"| OK["返回 Message{Role: tool, ID: c.ID, Text: v}"]
+    C["Call(ID, Name, Args)"] --> S1{"1. 工具已注册？"}
+    S1 -->|"否"| E1["tool 消息: error: unknown tool"]
+    S1 -->|"是"| S2{"2. ID 非空且通过<br/>严格 Schema 校验？"}
+    S2 -->|"否"| E2["tool 消息: error: invalid arguments"]
+    S2 -->|"是"| S3{"3. Risk == true ?"}
+    S3 -->|"是"| S4{"4. Preview 生成成功<br/>且 Approve 返回 true？"}
+    S4 -->|"否 / 无回调"| E3["tool 消息: error: denied"]
+    S4 -->|"是"| S5["5. 检查 ctx.Err()<br/>执行 Tool.Run"]
+    S3 -->|"否"| S5
+    S5 -->|"失败"| E4["tool 消息: error: 具体原因"]
+    S5 -->|"成功"| OK["tool 消息: 正常输出文本"]
 ```
 
-*图 1：`Registry.Exec` 的执行管线。无论失败还是拒绝，都会回传绑定了 `c.ID` 的 `tool` 消息。*
+*图 2：`Registry.Exec` 的五步防御管线与错误语义分流*
 
-看 [go/tools.go](https://github.com/AraceaeDai/e-agent/blob/e19541a953651d93217215c6699dbc769e114675/go/tools.go) 里的核心实现：
+对应源码只有 35 行，却把安全策略收得滴水不漏：
 
 ~~~go
 func (r Registry) Exec(ctx context.Context, c Call, approve func(string) bool) Message {
@@ -106,31 +164,20 @@ func (r Registry) Exec(ctx context.Context, c Call, approve func(string) bool) M
 }
 ~~~
 
-这段 30 来行的代码里藏着三个很讲究的设计细节：
+注意三个面向大模型交互的设计巧思：
 
-- **默认拒绝（Fail-Closed）**：只要 `t.Risk` 为 `true`，如果调用方忘了传 `approve` 回调（`approve == nil`），直接返回 `error: denied`，绝不会因为没配审批函数就偷偷放行。
-- **区分三种失败语义**：参数没过校验报 `invalid arguments`，用户点了拒绝报 `denied`，真跑起来挂了报具体错误。因为这些文本后面都会原封不动回传给模型，把原因说清楚，模型才知道“参数错了该重传”，还是“用户不让改，应该停下来换方案”。
-- **Schema 校验拒绝多余字段，且定义顺序稳定**：`schema()` 生成的 JSON Schema 默认带 `additionalProperties: false`，模型瞎编不存在的参数会被 `valid()` 拦下来；`Definitions()` 生成工具清单前先按名称 `sort.Strings`，保证每次发给模型的工具顺序完全一致（这对稳定测试和利用模型 Prompt Cache 都很有帮助）。
+- **高危默认拒绝（Fail-Closed）**：只要 `t.Risk` 为 `true`，当调用方未注入 `approve` 回调（`approve == nil`）时一律拒绝，防止测试代码或新接入的 SDK 宿主因漏配回调而静默放行高危动作。
+- **把失败原因转化成模型可理解的纠错信号**：参数校验不通过返回 `invalid arguments`（提示模型修正 JSON 重试），用户拒绝返回 `denied`（提示模型放弃该动作并另寻方案），避免模型在已被用户否决的操作上盲目死磕。
+- **契约严苛输入、稳定导出**：内部 `schema()` 统一开启 `additionalProperties: false` 拦截模型臆造字段；`Definitions()` 导出工具列表前先按名称字典序排序，确保每次请求的 Prompt 前缀字节完全一致，最大化命中推理服务的 **Prompt Cache**。
 
-## 为什么不只给一个 `bash`，还要拆出专用文件工具
+## 工作区沙箱与乐观并发控制：`workspace.go`
 {:#workspace}
 
-不少人写第一个 Agent 时会想：给模型一个 `run_command` 跑 shell 命令，读文件用 `cat`，搜代码用 `grep`，改文件用 `sed`，不就全搞定了吗？
+在 [`go/workspace.go`](https://github.com/AraceaeDai/e-agent/blob/e19541a953651d93217215c6699dbc769e114675/go/workspace.go) 中，文件与进程操作围绕三条系统级安全机制落地。
 
-真用起来就会发现 `bash` 当万能工具非常脆弱：一个 `cat` 碰到大文件能瞬间把上下文撑爆；用 `sed` 或 shell 重定向改带引号、换行符的 Go 代码，极易因为转义出错把整份源文件写坏；而且光看一条复杂的 shell 命令，审批时人眼很难一眼看清它到底改了哪几行。
+### 1. 内核级目录隔离与原子落盘
 
-所以 [go/workspace.go](https://github.com/AraceaeDai/e-agent/blob/e19541a953651d93217215c6699dbc769e114675/go/workspace.go) 把本地操作拆成了四个职责分明的工具：
-
-- **`search`（只读，`Risk: false`）**：按字面量搜索工作区文本，跳过隐藏目录（如 `.git`）和 `.env*` 敏感文件。
-- **`read_file`（只读，`Risk: false`）**：按行号范围读文件，并把整份内容的 SHA-256 哈希写在第一行（`version <sha256>`）。
-- **`edit_file`（写入，`Risk: true`）**：必须拿着 `read_file` 拿到的 `version` 来做**精确唯一替换**，审批前先展示 diff，写入前再复查一次版本。
-- **`run_command`（执行，`Risk: true`）**：直接传 `argv` 字符串数组执行命令（不套 `sh -c`，避免 shell 注入），带 2 分钟超时和退出码回传。
-
-### 细节 1：用 Go 1.24+ 的 `os.OpenRoot` 关住路径越界
-
-以前在 Go 里防路径穿越（比如模型传一个 `../../../etc/passwd` 或者目录里藏了指向工作区外的软链接），通常要手写 `filepath.Clean` 再判断前缀，既繁琐又防不住符号链接绕过。
-
-Go 1.24 标准库新增了 `os.OpenRoot`，正好派上用场。看 `read` 和原子写入 `replace` 的写法：
+传统基于字符串前缀（`filepath.Clean`）的路径检查很难彻底防住工作区内指向外部敏感目录的符号链接逃逸。这里直接使用 Go 1.24 标准库引入的 `os.OpenRoot(d)`，在操作系统句柄层将所有读写死死锁在工作区根目录 `d` 内部：
 
 ~~~go
 func read(d, p string) (string, error) {
@@ -151,17 +198,35 @@ func read(d, p string) (string, error) {
 }
 ~~~
 
-`os.OpenRoot(d)` 直接在操作系统层面把访问范围锁死在工作区根目录 `d` 内，任何 `../` 或跨出根目录的符号链接都会被底层拒绝；`Lstat` 再拦掉目录、设备文件和超过 4 MiB 的大文件。写入时 `replace` 则先在同一目录下建临时文件、写完 `f.Sync()` 刷盘后再 `r.Rename` 原子替换，哪怕写到一半断电，原文件也不会变成写了一半的残骸。
+写入函数 `replace` 同样基于 `os.OpenRoot`，采用经典的**同目录临时文件 → `Sync()` 刷盘 → `Rename()` 原子替换**三步法，保证进程在任意时刻崩溃都不会在磁盘上留下写了一半的损坏源码。
 
-另外，所有工具输出最后都过一遍 `clip(s)`，超过 `16000` 字节自动截断并标上 `[truncated]`，防止一个庞大的测试日志把上下文瞬间撑爆。
+### 2. 跨人工审批窗口的双重乐观锁（Optimistic Concurrency Control）
 
-### 细节 2：审批等待期间文件被别人改了怎么办？（乐观锁复查）
+`edit_file` 需要人工审批，这在时间线上引入了一个长达数秒甚至数分钟的并发窗口：模型先读文件，终端挂起等用户敲 `y`，期间用户完全可能在外部编辑器里修改了同一个文件。
 
-想象这样一个真实场景：Agent 读了 `add.go`，算好要把 `a - b` 改成 `a + b`，终端弹出 `Approve? [y/N]` 等你确认。你先切到 IDE 里顺手改了点别的东西并保存，过了十秒回来敲了个 `y`。
+为此，`read_file` 返回文本时会在首行附上整份文件的 SHA-256 摘要（`version <sha256>`）；而 `edit_file` 将同一个校验闭包分别挂载到审批前的 `Preview`（`write=false`）和审批后的 `Run`（`write=true`）两个阶段：
 
-如果 `edit_file` 傻傻地照旧内容覆盖写入，你刚才在 IDE 里的改动就被无声无息冲掉了。
+```mermaid
+sequenceDiagram
+    participant LLM as 模型
+    participant Tool as read_file / edit_file
+    participant User as 用户（终端 + IDE）
+    participant Disk as 工作区磁盘文件
 
-看 `workspace.go` 里 `edit` 是怎么防住这件事的：
+    LLM->>Tool: 1. read_file("add.go")
+    Tool->>Disk: 读取内容，计算哈希 V1
+    Tool-->>LLM: 返回源码 + "version V1"
+    LLM->>Tool: 2. edit_file(path, version=V1, old, new)
+    Tool->>Disk: [Preview 阶段] 首次核对 hash == V1 且 old 唯一出现
+    Tool->>User: 展示 Diff，挂起等待 Approve? [y/N]
+    Note over User,Disk: 并发窗口：用户在 IDE 中修改并保存了 add.go（磁盘变为 V2）
+    User-->>Tool: 切回终端输入 y 批准
+    Tool->>Disk: [Run 阶段] 落盘前二次重读并复查 hash == V1
+    Disk-->>Tool: 发现当前哈希为 V2 != V1
+    Tool-->>LLM: 拒绝覆盖，返回 "error: version or match conflict, reread"
+```
+
+*图 3：`edit_file` 在预览与落盘两阶段的双重哈希乐观锁校验*
 
 ~~~go
 edit := func(p Args, write bool) (string, error) {
@@ -186,40 +251,25 @@ edit := func(p Args, write bool) (string, error) {
 }
 ~~~
 
-这里把 `edit(p, false)` 挂在 `Preview` 上，把 `edit(p, true)` 挂在 `Run` 上——也就是说，**审批前检查一次，用户点了 `y` 真正落盘前还会重新读盘再检查一次！**
+同时要求 `strings.Count(s, old) == 1`（待替换片段在全文精确出现一次），逼迫模型在遇到重复代码时主动补充上下文行，彻底消除了“改错同名分支”的隐患。
 
-而且检查条件有两条：
-1. `hash(s) != p["version"]`：只要文件内容在 `read_file` 之后发生过任何变化，哈希立刻对不上，直接报错让模型重读。
-2. `strings.Count(s, old) != 1`：待替换的片段在文件里必须**精确出现且仅出现一次**。如果文件里有三处 `return 0`，模型只传了个 `"return 0"`，程序绝不瞎猜该改哪一处，逼着模型带足上下文再提一次修改。
+### 3. 命令执行：把“测试未通过”与“工具故障”分开建模
 
-### 细节 3：`run_command` 怎么区分“命令跑失败”和“命令根本没跑起来”
+对于 Coding Agent 来说，`go test` 返回退出码 `1` 并非工具异常，而是定位 Bug 最核心的观测证据。因此 `run_command` 只要确认子进程已经正常启动并结束（`cmd.ProcessState != nil`），就会将非零 `exit`、`stdout` 和 `stderr` 一并封装为正常的 JSON 数据返回给模型；只有命令二进制不存在或触发 2 分钟上下文超时，才作为执行错误上报。
 
-跑测试时，`go test` 返回退出码 `1` 不是工具崩溃，而是极有价值的正常观测结果——模型正需要看这坨报错去修代码。所以 `run_command` 专门判断了 `cmd.ProcessState`：
+> **对照主分支多包架构**：在最新工程版中，上述能力已按职责解耦为 [`go/sdk/tool/`](https://github.com/AraceaeDai/e-agent/tree/main/go/sdk/tool)（工具契约）、[`go/sdk/policy/`](https://github.com/AraceaeDai/e-agent/tree/main/go/sdk/policy)（细粒度审批策略）、[`go/tools/file/`](https://github.com/AraceaeDai/e-agent/tree/main/go/tools/file)、[`go/tools/shell/`](https://github.com/AraceaeDai/e-agent/tree/main/go/tools/shell) 与 [`go/workspace/local/`](https://github.com/AraceaeDai/e-agent/tree/main/go/workspace/local)（补齐了 `.gitignore` 感知过滤）。
 
-~~~go
-e := cmd.Run()
-if ctx.Err() != nil {
-	return "", ctx.Err()
-}
-if e != nil && cmd.ProcessState == nil {
-	return "", e
-}
-return encode(Args{
-	"exit":   cmd.ProcessState.ExitCode(),
-	"stdout": clip(out.String()),
-	"stderr": clip(errout.String()),
-}), nil
-~~~
+## 本章核心设计思想小结
+{:#summary}
 
-只要进程真的启动并退出了（`cmd.ProcessState != nil`），哪怕退出码是非零，也把 `exit`、`stdout`、`stderr` 打包成 JSON 正常返回；只有像超时取消（`ctx.Err() != nil`）或命令二进制压根找不到（`ProcessState == nil`）时，才作为工具执行错误返回。
+> **设计思想沉淀**
+>
+> - **对模型零信任，把安全约束下沉到确定性代码**：永远假设模型会传错类型、越界读路径或在歧义位置盲目替换。把 Schema 门禁、`os.OpenRoot` 目录句柄锁和唯一匹配校验封在工具层内部，上层循环就无需背负安全心智负担。
+> - **按风险粒度拆分原语，默认拒绝（Fail-Closed）**：把高频只读探查与低频高危写入拆成独立原语，既赋予模型顺畅阅读代码库的自由，又确保每一次外部副作用都在人类可读的 Diff 预览下显式放行。
+> - **跨交互等待的操作必须带乐观锁**：凡是中间穿插了人工审批或异步等待的写操作，“读取时的世界”与“落盘时的世界”都可能已经不一致。用内容哈希在落盘前最后一刻做二次复查，是防止静默覆盖用户代码的最低成本方案。
+{: .thought-box }
 
-> **对照正式代码**
-> 上述单包实现来自提交 [`e19541a95365`](https://github.com/AraceaeDai/e-agent/commit/e19541a953651d93217215c6699dbc769e114675)。在最新多包工程版中，这部分拆成了 [`go/sdk/tool/`](https://github.com/AraceaeDai/e-agent/tree/main/go/sdk/tool)、[`go/sdk/policy/`](https://github.com/AraceaeDai/e-agent/tree/main/go/sdk/policy)、[`go/tools/file/`](https://github.com/AraceaeDai/e-agent/tree/main/go/tools/file)、[`go/tools/shell/`](https://github.com/AraceaeDai/e-agent/tree/main/go/tools/shell) 和 [`go/workspace/local/`](https://github.com/AraceaeDai/e-agent/tree/main/go/workspace/local)，还补上了 `.gitignore` 规则过滤和更细的审批策略。
-
-## 用测试复现“审批期间文件被改”和“路径越界”
-{:#test}
-
-仓库里的 [go/day04_test.go](https://github.com/AraceaeDai/e-agent/blob/e19541a953651d93217215c6699dbc769e114675/go/day04_test.go) 验证了重名注册拦截、缺参数拦截和无审批回调默认拒绝；[go/day05_test.go](https://github.com/AraceaeDai/e-agent/blob/e19541a953651d93217215c6699dbc769e114675/go/day05_test.go) 则用不到 15 行代码，精准复现了刚才说的“审批途中文件被外部修改”冲突：
+仓库中的 [`day05_test.go`](https://github.com/AraceaeDai/e-agent/blob/e19541a953651d93217215c6699dbc769e114675/go/day05_test.go) 用一个极简回调直接在内存里验证了上述并发窗口——在 `approve` 审批函数内部偷偷改写磁盘文件，`edit_file` 立即捕获版本失配并拒绝落盘，同时验证了 `../x` 路径穿越拦截：
 
 ~~~go
 func TestEdit(t *testing.T) {
@@ -231,9 +281,8 @@ func TestEdit(t *testing.T) {
 	c := call("a", "edit_file", encode(Args{
 		"path": "x", "version": hash("bad"), "old": "bad", "new": "good",
 	}))
-	// 模拟用户在审批回调执行期间，外部把文件内容改成了 "other"
 	m := r.Exec(context.Background(), c, func(string) bool {
-		os.WriteFile(p, []byte("other"), 0600)
+		os.WriteFile(p, []byte("other"), 0600) // 模拟用户审批期间外部修改了文件
 		return true
 	})
 	if !strings.Contains(m.Text, "reread") {
@@ -245,12 +294,10 @@ func TestEdit(t *testing.T) {
 }
 ~~~
 
-注意 `approve` 回调里那句 `os.WriteFile(p, []byte("other"), 0600)`：它在 `Preview` 通过之后、真正的 `Run` 写入之前把文件悄悄改掉了，最终 `Run` 复查哈希立刻抓现行并返回 `reread`，后面还顺手测了一把 `read(d, "../x")` 越界拦截。
-
-## 动手跑一遍
+## 动手验证
 {:#run-example}
 
-在 [e-agent 仓库](https://github.com/AraceaeDai/e-agent)根目录切出本章提交，运行工具注册与工作区编辑测试：
+在 [e-agent 仓库](https://github.com/AraceaeDai/e-agent)根目录检出本章教学提交，运行注册表契约与工作区并发冲突测试：
 
 ~~~sh
 git worktree add --detach ../e-agent-ch02 e19541a95365
@@ -260,10 +307,7 @@ go test -count=1 -v -run '^(TestRegistry|TestEdit)$' .
 
 [查看本章完整源码（`e19541a95365`）](https://github.com/AraceaeDai/e-agent/tree/e19541a953651d93217215c6699dbc769e114675/go)
 
-> 对应渐进提交：工具契约与审批 [`87b15639c084`](https://github.com/AraceaeDai/e-agent/commit/87b15639c084fe37905df23d8ae52ef07ebda43d)、工作区工具集 [`e19541a95365`](https://github.com/AraceaeDai/e-agent/commit/e19541a953651d93217215c6699dbc769e114675)。
-
-到现在，我们左手有第 1 章写好的多轮对话模型接口，右手有第 2 章写好的安全工具箱，但两边还没连起来。下一章，我们只加 35 行代码，把它们串成真正的 Agent Loop。
-
----
-
-[第 1 章 · 终端多轮聊天程序](/posts/coding-agent/ch-01/) · [系列目录](/posts/coding-agent/) · [第 3 章 · 35 行 Agent Loop](/posts/coding-agent/ch-03/)
+- [← 上一章（1/8）：对话基座](/posts/coding-agent/ch-01/)
+- [返回系列总览](/posts/coding-agent/)
+- [下一章（3/8）：35 行调度内核 →](/posts/coding-agent/ch-03/)
+{: .chapter-nav }
