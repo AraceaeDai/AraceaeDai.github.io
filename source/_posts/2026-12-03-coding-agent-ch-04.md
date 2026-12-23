@@ -1,9 +1,17 @@
 ---
-layout: post
 title: "从零写一个 Coding Agent（4/8）· 持久化会话与崩溃恢复"
+date: 2026-12-15 10:04:00
 description: "给 Coding Agent 加上本地会话存档与 /resume 恢复：拆解 Started 双次落盘机制、为什么结果未知时绝不能自动重试，以及恢复时的工作区与历史校验。"
+categories:
+  - 从零写一个 Coding Agent
+  - 2 · 稳住状态与上下文
+tags:
+  - Go
+  - Coding Agent
+  - 会话持久化
+category_bar: true
 mermaid: true
-render_with_liquid: false
+disableNunjucks: true
 permalink: /posts/coding-agent/ch-04/
 ---
 

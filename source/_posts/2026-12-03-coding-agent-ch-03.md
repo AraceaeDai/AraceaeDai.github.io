@@ -1,8 +1,17 @@
 ---
-layout: post
 title: "从零写一个 Coding Agent（3/8）· 把模型和工具串成闭环：35 行 Agent Loop"
+date: 2026-12-15 10:03:00
 description: "把第 1 章的模型接口和第 2 章的工具箱接在一起：用 35 行 Go 主循环跑通 model → tool → result 闭环，讲清调用配对、call ID 防重、步数上限与终端串行审批。"
+categories:
+  - 从零写一个 Coding Agent
+  - 1 · 搭出最小闭环
+tags:
+  - Go
+  - Coding Agent
+  - Agent Loop
+category_bar: true
 mermaid: true
+disableNunjucks: true
 permalink: /posts/coding-agent/ch-03/
 ---
 

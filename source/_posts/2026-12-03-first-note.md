@@ -1,7 +1,14 @@
 ---
-layout: post
 title: 给开发笔记留个地方
+date: 2026-12-03 22:38:00
 description: 从一篇 Markdown 开始，给项目的来龙去脉留一份记录。
+categories:
+  - 日常随笔
+tags:
+  - 随笔
+  - 开发笔记
+permalink: /posts/first-note/
+disableNunjucks: true
 ---
 代码仓库能告诉我某一行改了什么。隔一段时间再翻回去，我更想知道的是，当时遇到了什么问题，又是怎样判断这个改动有用的。
 

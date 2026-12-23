@@ -1,8 +1,18 @@
 ---
-layout: post
 title: "从零写一个 Coding Agent（7/8）· 扩展机制：MCP 外部工具与 Plugin 钩子"
+date: 2026-12-15 10:07:00
 description: "在不改动主循环的前提下扩展 Coding Agent：用 Go 实现基于 stdio JSON-RPC 2.0 的 MCP 客户端（发现、分页、超时退役）以及 Plugin 自定义命令与 Before/After 钩子。"
+categories:
+  - 从零写一个 Coding Agent
+  - 3 · 扩展与工程化
+tags:
+  - Go
+  - Coding Agent
+  - MCP
+  - Plugin
+category_bar: true
 mermaid: true
+disableNunjucks: true
 permalink: /posts/coding-agent/ch-07/
 ---
 

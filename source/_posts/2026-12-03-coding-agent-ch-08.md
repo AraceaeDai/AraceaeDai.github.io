@@ -1,8 +1,18 @@
 ---
-layout: post
 title: "从零写一个 Coding Agent（8/8）· 端到端修好一条测试与工程化演进"
+date: 2026-12-15 10:08:00
 description: "收官之章：加上工具证据核验防止模型虚报修复成功，在真实测试模块上走完复现、修改、重跑与恢复追问的全链路，并对照拆解 e-agent 如何从单包原型演进到多包 SDK、SSE 流式与全屏 TUI。"
+categories:
+  - 从零写一个 Coding Agent
+  - 3 · 扩展与工程化
+tags:
+  - Go
+  - Coding Agent
+  - SDK
+  - TUI
+category_bar: true
 mermaid: true
+disableNunjucks: true
 permalink: /posts/coding-agent/ch-08/
 ---
 

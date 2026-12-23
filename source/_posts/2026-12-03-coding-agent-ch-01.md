@@ -1,8 +1,18 @@
 ---
-layout: post
 title: "从零写一个 Coding Agent（1/8）· 先跑通一个终端多轮聊天程序"
+date: 2026-12-15 10:01:00
 description: "从零写 Go Coding Agent 的第 1 步：先把终端 REPL、大模型 HTTP 调用和多轮历史管理跑通，不提前塞工具概念，讲清超时、安全脱敏、延迟提交 q 与离线测试。"
+categories:
+  - 从零写一个 Coding Agent
+  - 1 · 搭出最小闭环
+tags:
+  - Go
+  - Coding Agent
+  - REPL
+  - LLM
+category_bar: true
 mermaid: true
+disableNunjucks: true
 permalink: /posts/coding-agent/ch-01/
 ---
 
@@ -233,21 +243,21 @@ func Run(in io.Reader, out io.Writer) {
 sequenceDiagram
     actor User as 用户键盘
     participant OS as 终端 / OS
-    participant Loop as Run 主循环
+    participant RunLoop as Run 主循环
     participant Ask as a.Ask(ctx, s)
 
     Note over User,Ask: 空闲等待时按 Ctrl+C
-    Loop->>OS: 阻塞在 r.ReadString
+    RunLoop->>OS: 阻塞在 r.ReadString
     User->>OS: 按下 Ctrl+C
-    OS-->>Loop: 投递 os.Interrupt 到 sig
-    Note over Loop: ReadString 返回后<br/>select <-sig 打印 cancelled
+    OS-->>RunLoop: 投递 os.Interrupt 到 sig
+    Note over RunLoop: ReadString 返回后<br/>select <-sig 打印 cancelled
 
     Note over User,Ask: 等待模型回复时按 Ctrl+C
-    Loop->>Ask: 创建 signal.NotifyContext 调用 Ask
+    RunLoop->>Ask: 创建 signal.NotifyContext 调用 Ask
     User->>OS: 按下 Ctrl+C
     OS-->>Ask: 关闭 ctx.Done()，中断 HTTP 请求
-    Ask-->>Loop: 返回 context canceled（History 不变）
-    Loop->>Loop: 立刻 cancel() 并排空 sig
+    Ask-->>RunLoop: 返回 context canceled（History 不变）
+    RunLoop->>RunLoop: 立刻 cancel() 并排空 sig
 ```
 
 *图 2：空闲期与请求期两种 `Ctrl+C` 中断路径。*

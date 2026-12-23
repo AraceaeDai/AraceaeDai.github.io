@@ -1,0 +1,172 @@
+#---------------------------
+# Hexo Theme Fluid Override Configuration
+# Docs: https://hexo.fluid-dev.com/docs/guide/
+#---------------------------
+
+favicon: /assets/img/monogram.svg
+apple_touch_icon: /assets/img/monogram.svg
+
+code:
+  copy_btn: true
+  language:
+    enable: true
+    default: "TEXT"
+  highlight:
+    enable: true
+    line_number: true
+    lib: "highlightjs"
+    highlightjs:
+      style: "github gist"
+      style_dark: "dark"
+
+fun_features:
+  typing:
+    enable: true
+    typeSpeed: 70
+    cursorChar: "_"
+    loop: false
+    scope: []
+  anchorjs:
+    enable: true
+    element: h1,h2,h3,h4,h5,h6
+    placement: left
+    visible: hover
+    icon: ""
+  progressbar:
+    enable: true
+    height_px: 3
+    color: "#29d"
+    options: { showSpinner: false, trickleSpeed: 100 }
+
+dark_mode:
+  enable: true
+  default: auto
+
+navbar:
+  blog_title: "AraceaeDai 的笔记"
+  menu:
+    - { key: "home", link: "/", icon: "iconfont icon-home-fill" }
+    - { key: "archive", link: "/archives/", icon: "iconfont icon-archive-fill" }
+    - { key: "category", link: "/categories/", icon: "iconfont icon-category-fill" }
+    - { key: "tag", link: "/tags/", icon: "iconfont icon-tags-fill" }
+    - { key: "about", link: "/about/", icon: "iconfont icon-user-fill" }
+
+search:
+  enable: true
+  path: /local-search.xml
+  generate_path: /local-search.xml
+  field: post
+  content: true
+
+index:
+  banner_img: /img/default.png
+  banner_img_height: 100
+  banner_mask_alpha: 0.3
+  slogan:
+    enable: true
+    text: "开发笔记与日常随笔"
+  auto_excerpt:
+    enable: true
+  post_url_target: _self
+  post_meta:
+    date: true
+    category: true
+    tag: true
+  post_sticky:
+    enable: true
+    icon: "iconfont icon-top"
+
+post:
+  banner_img: /img/default.png
+  banner_img_height: 70
+  banner_mask_alpha: 0.3
+  meta:
+    author:
+      enable: true
+    date:
+      enable: true
+      format: "YYYY-MM-DD"
+    wordcount:
+      enable: true
+    min2read:
+      enable: true
+      awl: 2
+      wpm: 60
+    views:
+      enable: false
+  category_bar:
+    enable: true
+    specific: true
+    placement: left
+    post_order_by: "date"
+    post_limit: 0
+  toc:
+    enable: true
+    expand_all: true
+    placement: right
+    headingSelector: "h1,h2,h3,h4,h5,h6"
+    collapseDepth: 0
+  copyright:
+    enable: true
+    license: "BY-NC-SA"
+    author:
+      enable: true
+    post_date:
+      enable: true
+      format: "YYYY-MM-DD"
+    update_date:
+      enable: false
+  prev_next:
+    enable: true
+  image_caption:
+    enable: true
+  image_zoom:
+    enable: true
+    img_url_replace: ["", ""]
+  footnote:
+    enable: true
+    header: ""
+  mermaid:
+    enable: true
+    specific: false
+    options: { theme: "default" }
+  comments:
+    enable: false
+
+archive:
+  banner_img: /img/default.png
+  banner_img_height: 60
+  banner_mask_alpha: 0.3
+
+category:
+  enable: true
+  banner_img: /img/default.png
+  banner_img_height: 60
+  banner_mask_alpha: 0.3
+  order_by: "name"
+  collapse_depth: 1
+  post_order_by: "date"
+  post_limit: 0
+
+tag:
+  enable: true
+  banner_img: /img/default.png
+  banner_img_height: 80
+  banner_mask_alpha: 0.3
+
+about:
+  enable: true
+  banner_img: /img/default.png
+  banner_img_height: 60
+  banner_mask_alpha: 0.3
+  avatar: /assets/img/monogram.svg
+  name: "AraceaeDai"
+  intro: "开发笔记与日常随笔"
+  icons:
+    - { class: "iconfont icon-github-fill", link: "https://github.com/AraceaeDai", tip: "GitHub" }
+
+links:
+  enable: false
+
+static_prefix:
+  mermaid: https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/

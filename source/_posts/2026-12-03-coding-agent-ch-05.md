@@ -1,8 +1,18 @@
 ---
-layout: post
 title: "从零写一个 Coding Agent（5/8）· 提示词分层：AGENTS.md 与 Skills 渐进加载"
+date: 2026-12-15 10:05:00
 description: "给 Coding Agent 加上角色约束、项目规约 AGENTS.md 和按需加载的 SKILL.md：讲清为什么不能把权限外包给提示词、目录与正文为什么要拆开加载，以及热更新与历史留痕。"
+categories:
+  - 从零写一个 Coding Agent
+  - 2 · 稳住状态与上下文
+tags:
+  - Go
+  - Coding Agent
+  - Prompt Engineering
+  - Skills
+category_bar: true
 mermaid: true
+disableNunjucks: true
 permalink: /posts/coding-agent/ch-05/
 ---
 

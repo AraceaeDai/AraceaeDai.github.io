@@ -1,9 +1,17 @@
 ---
-layout: post
 title: "从零写一个 Coding Agent（Go 实战 · 8 章完结）"
+date: 2026-12-15 10:00:00
 description: "通过用 Go 从零实现 e-agent 来彻底弄懂 Coding Agent 的设计思想：从终端多轮对话、安全工具与 35 行主循环，到会话恢复、Skills、上下文压缩、MCP/Plugin 与多包工程演进。"
-pin: true
+sticky: 100
+categories:
+  - 从零写一个 Coding Agent
+tags:
+  - Go
+  - Coding Agent
+  - LLM
+category_bar: true
 mermaid: true
+disableNunjucks: true
 permalink: /posts/coding-agent/
 ---
 

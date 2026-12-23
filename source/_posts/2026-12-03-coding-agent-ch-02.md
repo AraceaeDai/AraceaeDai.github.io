@@ -1,8 +1,17 @@
 ---
-layout: post
 title: "从零写一个 Coding Agent（2/8）· 给程序装上手：工具、审批与工作区操作"
+date: 2026-12-15 10:02:00
 description: "给终端聊天程序补齐工具执行层：用 Go 实现工具注册表、JSON Schema 参数校验、高风险操作人工审批，以及防越界读取、防覆盖编辑和带超时的命令执行。"
+categories:
+  - 从零写一个 Coding Agent
+  - 1 · 搭出最小闭环
+tags:
+  - Go
+  - Coding Agent
+  - Tool Calling
+category_bar: true
 mermaid: true
+disableNunjucks: true
 permalink: /posts/coding-agent/ch-02/
 ---
 
