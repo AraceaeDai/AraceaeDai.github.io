@@ -1,9 +1,9 @@
 ---
-title: "一次讲清楚 MCP 和 CLI 的区别"
+title: "Harness 系列（01）· 一次讲清楚 MCP 和 CLI 的区别"
 date: 2026-12-26 14:00:00
 description: "CLI 是一种操作软件的方式，MCP 是一种让 AI 应用连接外部工具和数据的标准协议。它们存在大量功能重叠，也可以相互组合。"
 categories:
-  - MCP 和 CLI
+  - Harness
 tags:
   - MCP
   - CLI
